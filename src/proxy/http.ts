@@ -321,6 +321,7 @@ export function decodeForDisplay(headers: HeaderField[], body: Buffer, truncated
       if (encoding === 'gzip' || encoding === 'x-gzip') decoded = zlib.gunzipSync(body)
       else if (encoding === 'deflate') decoded = inflateEither(body)
       else if (encoding === 'br') decoded = zlib.brotliDecompressSync(body)
+      else if (encoding === 'zstd') decoded = zlib.zstdDecompressSync(body)
       else return { text: null, note: `[unsupported content-encoding: ${encoding}]` }
     } catch {
       return { text: null, note: `[failed to decode ${encoding} body]` }

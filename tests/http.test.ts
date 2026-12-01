@@ -42,4 +42,11 @@ describe('HTTP messages', () => {
     const decoded = decodeForDisplay([{ name: 'Content-Encoding', value: 'gzip' }], gzip, false)
     expect(decoded.text).toBe('{"ok":true}')
   })
+
+  it('decompresses zstd for display', () => {
+    const compressed = zlib.zstdCompressSync(Buffer.from('{"ok":true}'))
+    const decoded = decodeForDisplay([{ name: 'Content-Encoding', value: 'zstd' }], compressed, false)
+    expect(decoded.text).toBe('{"ok":true}')
+    expect(decoded.note).toBeNull()
+  })
 })
