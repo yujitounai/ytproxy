@@ -1,6 +1,6 @@
 {
   "name": "webproxy",
-  "version": "0.2.0-beta.1",
+  "version": "0.2.0-beta.2",
   "private": true,
   "type": "module",
   "main": "out/main/index.js",
@@ -10,7 +10,7 @@
     "start": "electron-vite preview",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "pack": "electron-vite build && electron-builder --mac --arm64 --config.directories.output=\"${HOME}/ytProxy-release\""
+    "pack": "electron-vite build && electron-builder --mac --arm64 --x64 --config.directories.output=\"${HOME}/ytProxy-release\""
   },
   "description": "手元の Mac で使う手動診断用の HTTP プロキシ",
   "dependencies": {

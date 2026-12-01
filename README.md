@@ -1,6 +1,6 @@
 # ytProxy
 
-手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。0.2.0-beta.1 では、中継と専用ブラウザに加え、設定、Repeater、Intruder までを扱います。
+手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。0.2.0-beta.2 では、中継と専用ブラウザに加え、設定、Repeater、Intruder を扱い、zstd の応答も表示できます。
 
 待受の初期値は `127.0.0.1:8080` です。Settings から IP アドレスとポートを変えられます。指定したポートが使用中なら、続く 10 ポートまで順に試します。実際の待受はウィンドウ上部に出ます。上流の証明書検証と Intercept のオンオフも Settings に残り、次回の起動に引き継がれます。
 
@@ -30,7 +30,7 @@ npm run dev
 
 `npm test` で中継のテスト、`npm run typecheck` で型チェックを実行します。
 
-`npm run pack` で、この Mac（Apple Silicon）向けの `ytProxy.app` と dmg を `~/ytProxy-release` に作ります。Node.js はアプリに含まれます。メニュー名は ytProxy です。外付けボリューム上で作ると AppleDouble ファイルが署名を壊すため、出力先はホームディレクトリです。
+`npm run pack` で、Apple Silicon と Intel 向けの `ytProxy.app` と dmg を `~/ytProxy-release` に作ります。Node.js はアプリに含まれます。メニュー名は ytProxy です。外付けボリューム上で作ると AppleDouble ファイルが署名を壊すため、出力先はホームディレクトリです。
 
 このマシンにある証明書は開発用です。他の Mac へ配るには、Developer ID での署名と公証が別途必要です。
 
