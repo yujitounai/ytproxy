@@ -23,7 +23,9 @@ export function IntruderView(props: {
   onChangeRequest: (value: string) => void
 }) {
   const [attack, setAttack] = useState<AttackType>('sniper')
+  const [mode, setMode] = useState<'single' | 'parallel'>('single')
   const [threads, setThreads] = useState('5')
+  const [delay, setDelay] = useState('0')
   const [payloads, setPayloads] = useState<string[]>([''])
   const [rows, setRows] = useState<AttackRow[]>([])
   const [selected, setSelected] = useState(0)
@@ -81,10 +83,15 @@ export function IntruderView(props: {
     )
     setRunning(true)
     let cursor = 0
-    const workers = Math.min(plan.requests.length, clampThreads(threads))
+    const delayMs = clampDelay(delay)
+    const workers = mode === 'single' ? 1 : Math.min(plan.requests.length, clampThreads(threads))
     await Promise.all(
       Array.from({ length: workers }, async () => {
+        let first = true
         while (!stopRef.current && runRef.current === run) {
+          if (!first && delayMs > 0) await pause(delayMs, () => stopRef.current || runRef.current !== run)
+          if (stopRef.current || runRef.current !== run) return
+          first = false
           const index = cursor
           cursor += 1
           if (index >= plan.requests.length) return
@@ -132,8 +139,22 @@ export function IntruderView(props: {
           <option value="cluster-bomb">Cluster bomb</option>
         </select>
         <label className="threads">
-          Threads
-          <input value={threads} onChange={(event) => setThreads(event.target.value)} inputMode="numeric" disabled={running} />
+          Send
+          <select value={mode} onChange={(event) => setMode(event.target.value as 'single' | 'parallel')} disabled={running}>
+            <option value="single">One at a time</option>
+            <option value="parallel">Parallel</option>
+          </select>
+        </label>
+        {mode === 'parallel' ? (
+          <label className="threads">
+            Threads
+            <input value={threads} onChange={(event) => setThreads(event.target.value)} inputMode="numeric" disabled={running} />
+          </label>
+        ) : null}
+        <label className="threads">
+          Delay
+          <input value={delay} onChange={(event) => setDelay(event.target.value)} inputMode="numeric" disabled={running} />
+          <span>ms</span>
         </label>
         {running ? (
           <button type="button" className="danger" onClick={stopAttack}>
@@ -258,6 +279,24 @@ function clampThreads(value: string): number {
   const parsed = Math.floor(Number(value))
   if (!Number.isFinite(parsed)) return 1
   return Math.min(10, Math.max(1, parsed))
+}
+
+function clampDelay(value: string): number {
+  const parsed = Math.floor(Number(value))
+  if (!Number.isFinite(parsed) || parsed < 0) return 0
+  return Math.min(60_000, parsed)
+}
+
+function pause(ms: number, shouldStop: () => boolean): Promise<void> {
+  return new Promise((resolve) => {
+    const started = Date.now()
+    const timer = setInterval(() => {
+      if (shouldStop() || Date.now() - started >= ms) {
+        clearInterval(timer)
+        resolve()
+      }
+    }, Math.min(100, ms))
+  })
 }
 
 function bodyLength(text: string): number {

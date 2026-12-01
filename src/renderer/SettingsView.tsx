@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { isLoopbackAddress, normalizeSettings } from '@shared/settings'
+import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings } from '@shared/settings'
 import type { AppState, InterceptSettings } from '@shared/types'
 
 export function SettingsView(props: {
@@ -46,6 +46,28 @@ export function SettingsView(props: {
     }
   }
 
+  async function restoreDefaults() {
+    setHost(DEFAULT_SETTINGS.host)
+    setPort(String(DEFAULT_SETTINGS.port))
+    setVerifyUpstream(DEFAULT_SETTINGS.verifyUpstream)
+    setApplying(true)
+    setMessage(null)
+    try {
+      await props.onApply({
+        host: DEFAULT_SETTINGS.host,
+        port: String(DEFAULT_SETTINGS.port),
+        verifyUpstream: DEFAULT_SETTINGS.verifyUpstream,
+        interceptRequests: DEFAULT_SETTINGS.interceptRequests,
+        interceptResponses: DEFAULT_SETTINGS.interceptResponses,
+      })
+      setMessage('デフォルトに戻しました')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '設定を適用できませんでした')
+    } finally {
+      setApplying(false)
+    }
+  }
+
   return (
     <form
       className="settings"
@@ -79,6 +101,9 @@ export function SettingsView(props: {
         <button className="primary" type="submit" disabled={applying}>
           Apply
         </button>
+        <button type="button" disabled={applying} onClick={() => void restoreDefaults()}>
+          Restore defaults
+        </button>
       </div>
       {message ? <p className="note">{message}</p> : null}
       <h2>Intercept</h2>
@@ -98,7 +123,9 @@ export function SettingsView(props: {
         />
         Intercept responses
       </label>
-      <p className="note">Intercept はすぐに切り替わり、次回の起動にも残ります。待受アドレス、ポート、証明書の検証は Apply で反映します。</p>
+      <p className="note">
+        Intercept はすぐに切り替わり、次回の起動にも残ります。待受アドレス、ポート、証明書の検証は Apply で反映します。Restore defaults は 127.0.0.1:8080、証明書の検証あり、Intercept オフに戻します。
+      </p>
     </form>
   )
 }
