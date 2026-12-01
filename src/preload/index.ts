@@ -16,7 +16,8 @@ const api = {
     ipcRenderer.invoke('intercept:decide', input),
   release: (overrides: Array<{ id: number; direction: 'request' | 'response'; text?: string }>): Promise<AppState> =>
     ipcRenderer.invoke('intercept:release', overrides),
-  repeat: (input: { url: string; requestText: string }): Promise<RepeatResult> => ipcRenderer.invoke('repeat', input),
+  repeat: (input: { url: string; requestText: string; source?: 'repeater' | 'intruder' }): Promise<RepeatResult> =>
+    ipcRenderer.invoke('repeat', input),
   openBrowser: (): Promise<void> => ipcRenderer.invoke('browser:open'),
   browser: (command: BrowserCommand): Promise<void> => ipcRenderer.invoke('browser:command', command),
   onEvent: (listener: (event: UiEvent) => void): (() => void) => {

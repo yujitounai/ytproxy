@@ -369,11 +369,17 @@ ipcMain.handle(
     child?.postMessage({ type: 'decide', id: input.id, direction: input.direction, action: input.action, text: input.text })
   },
 )
-ipcMain.handle('repeat', (_event, input: { url: string; requestText: string }) => {
+ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; source?: 'repeater' | 'intruder' }) => {
   const token = repeatToken++
   return new Promise<RepeatResult>((resolve) => {
     repeaters.set(token, resolve)
-    child?.postMessage({ type: 'repeat', token, url: input.url, requestText: input.requestText })
+    child?.postMessage({
+      type: 'repeat',
+      token,
+      url: input.url,
+      requestText: input.requestText,
+      source: input.source === 'intruder' ? 'intruder' : 'repeater',
+    })
   })
 })
 ipcMain.handle('browser:open', () => browser.open())

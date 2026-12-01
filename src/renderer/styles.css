@@ -128,3 +128,16 @@ textarea { resize: none; width: 100%; }
 .tab-close, .tab-add { border: 0; background: transparent; padding: 2px 8px; }
 .omnibox input { min-width: 0; }
 body:has(.browser-chrome) { overflow: hidden; background: transparent; }
+.pane-slot { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.pane-slot.hidden { display: none; }
+.intruder { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.intruder .request-editor { flex: 1; min-height: 120px; margin: 0 12px; width: auto; }
+.payloads { display: flex; flex-direction: column; gap: 8px; max-height: 34%; overflow: auto; padding: 8px 12px 12px; }
+.payloads label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #aaa; }
+.payloads textarea { min-height: 72px; flex: none; }
+.threads { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #aaa; }
+.threads input { flex: none; width: 52px; }
+.results { flex: 0 0 42%; }
+.results th, .results td { height: 28px; padding: 0 8px; line-height: 28px; }
+.results tr.spacer td { height: auto; padding: 0; border: 0; line-height: 0; }
+.results tr.empty-row td { height: auto; line-height: 1.45; padding: 24px 12px; }

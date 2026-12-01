@@ -126,7 +126,7 @@ function asRow(value: unknown): Record<string, unknown> {
 function toSummary(row: Record<string, unknown>): HistorySummary {
   return {
     id: numberOrNull(row.id) ?? 0,
-    source: row.source === 'repeater' ? 'repeater' : 'proxy',
+    source: row.source === 'repeater' || row.source === 'intruder' ? row.source : 'proxy',
     method: stringOf(row.method),
     url: stringOf(row.url),
     status: numberOrNull(row.status),

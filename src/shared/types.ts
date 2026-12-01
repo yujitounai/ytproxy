@@ -1,6 +1,6 @@
 export type ExchangeDetail = {
   id: number
-  source: 'proxy' | 'repeater'
+  source: 'proxy' | 'repeater' | 'intruder'
   method: string
   url: string
   status: number | null
@@ -15,7 +15,7 @@ export type ExchangeDetail = {
 
 export type HistorySummary = {
   id: number
-  source: 'proxy' | 'repeater'
+  source: 'proxy' | 'repeater' | 'intruder'
   method: string
   url: string
   status: number | null

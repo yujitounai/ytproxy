@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings, RepeatResult } from '@shared/types'
 import { BrowserChrome } from './BrowserChrome'
+import { IntruderView } from './IntruderView'
 import { ProxyView } from './ProxyView'
 import { RepeaterView } from './RepeaterView'
 import { SettingsView } from './SettingsView'
@@ -24,9 +25,12 @@ function Workbench() {
   })
   const [history, setHistory] = useState<HistorySummary[]>([])
   const [intercepts, setIntercepts] = useState<InterceptItem[]>([])
-  const [pane, setPane] = useState<'proxy' | 'repeater' | 'settings'>('proxy')
+  const [pane, setPane] = useState<'proxy' | 'repeater' | 'intruder' | 'settings'>('proxy')
   const [repeatUrl, setRepeatUrl] = useState('https://example.com/')
   const [repeatRequest, setRepeatRequest] = useState(DEFAULT_REQUEST)
+  const [intruderUrl, setIntruderUrl] = useState('https://example.com/')
+  const [intruderRequest, setIntruderRequest] = useState(DEFAULT_REQUEST)
+  const [intruderEpoch, setIntruderEpoch] = useState(0)
   const [repeatResult, setRepeatResult] = useState<RepeatResult | null>(null)
   const [repeatPending, setRepeatPending] = useState(false)
   const [removed] = useState(() => new Set<string>())
@@ -105,6 +109,13 @@ function Workbench() {
     setPane('repeater')
   }
 
+  function sendToIntruder(detail: { url: string; requestText: string }) {
+    setIntruderUrl(detail.url)
+    if (detail.requestText) setIntruderRequest(detail.requestText)
+    setIntruderEpoch((current) => current + 1)
+    setPane('intruder')
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -136,6 +147,9 @@ function Workbench() {
         <button type="button" className={pane === 'repeater' ? 'active' : ''} onClick={() => setPane('repeater')}>
           Repeater
         </button>
+        <button type="button" className={pane === 'intruder' ? 'active' : ''} onClick={() => setPane('intruder')}>
+          Intruder
+        </button>
         <button type="button" className={pane === 'settings' ? 'active' : ''} onClick={() => setPane('settings')}>
           Settings
         </button>
@@ -154,6 +168,7 @@ function Workbench() {
             draftRef.current = { key: holdKey(item), text }
           }}
           onSendToRepeater={sendToRepeater}
+          onSendToIntruder={sendToIntruder}
           onClearHistory={clearHistory}
           loadDetail={loadDetail}
         />
@@ -166,8 +181,9 @@ function Workbench() {
           onChangeUrl={setRepeatUrl}
           onChangeRequest={setRepeatRequest}
           onSend={() => void send()}
+          onSendToIntruder={() => sendToIntruder({ url: repeatUrl, requestText: repeatRequest })}
         />
-      ) : (
+      ) : pane === 'settings' ? (
         <SettingsView
           state={state}
           onApply={async (settings) => {
@@ -176,7 +192,10 @@ function Workbench() {
           }}
           onIntercept={(settings) => void changeIntercept(settings)}
         />
-      )}
+      ) : null}
+      <div className={pane === 'intruder' ? 'pane-slot' : 'pane-slot hidden'}>
+        <IntruderView key={intruderEpoch} url={intruderUrl} requestText={intruderRequest} onChangeUrl={setIntruderUrl} onChangeRequest={setIntruderRequest} />
+      </div>
     </div>
   )
 }

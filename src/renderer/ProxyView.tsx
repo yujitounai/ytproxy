@@ -14,6 +14,7 @@ export function ProxyView(props: {
   onForwardAll: () => Promise<void>
   onDraft: (item: InterceptItem, text: string) => void
   onSendToRepeater: (detail: ExchangeDetail) => void
+  onSendToIntruder: (detail: ExchangeDetail) => void
   onClearHistory: () => void
 }) {
   const [filter, setFilter] = useState('')
@@ -31,7 +32,7 @@ export function ProxyView(props: {
     () =>
       props.history.filter((item) => {
         if (!needle) return true
-        return `${item.method} ${item.url} ${item.status ?? ''} ${item.protocol} ${item.error ?? ''}`.toLowerCase().includes(needle)
+        return `${item.method} ${item.url} ${item.status ?? ''} ${item.protocol} ${item.error ?? ''} ${item.source}`.toLowerCase().includes(needle)
       }),
     [props.history, needle],
   )
@@ -74,9 +75,11 @@ export function ProxyView(props: {
     }
   }, [displayedId, detailStamp, props.loadDetail])
 
-  async function sendRow(id: number) {
+  async function sendRow(id: number, target: 'repeater' | 'intruder') {
     const detail = openDetail?.id === id ? openDetail : await props.loadDetail(id)
-    if (detail) props.onSendToRepeater(detail)
+    if (!detail) return
+    if (target === 'repeater') props.onSendToRepeater(detail)
+    else props.onSendToIntruder(detail)
   }
 
   function openMenu(event: ReactMouseEvent) {
@@ -149,6 +152,7 @@ export function ProxyView(props: {
                       <td>{item.method}</td>
                       <td className="url" title={item.url}>
                         {item.source === 'repeater' ? <span className="tag">Repeater</span> : null}
+                        {item.source === 'intruder' ? <span className="tag">Intruder</span> : null}
                         {item.url}
                       </td>
                       <td>{item.error ? 'ERR' : (item.status ?? '…')}</td>
@@ -173,7 +177,13 @@ export function ProxyView(props: {
               if (!menu.item) return
               const id = menu.item.id
               setMenu(null)
-              void sendRow(id)
+              void sendRow(id, 'repeater')
+            }}
+            onSendToIntruder={() => {
+              if (!menu.item) return
+              const id = menu.item.id
+              setMenu(null)
+              void sendRow(id, 'intruder')
             }}
             onSaveLog={() => void saveLog()}
             saving={saving}
@@ -204,8 +214,11 @@ export function ProxyView(props: {
                   Response
                 </button>
               </div>
-              <button type="button" onClick={() => void sendRow(displayed.id)}>
+              <button type="button" onClick={() => void sendRow(displayed.id, 'repeater')}>
                 Send to Repeater
+              </button>
+              <button type="button" onClick={() => void sendRow(displayed.id, 'intruder')}>
+                Send to Intruder
               </button>
             </div>
             {displayed.error ? <p className="note">{displayed.error}</p> : null}
@@ -232,6 +245,7 @@ function HistoryMenu(props: {
   canClear: boolean
   onClose: () => void
   onSendToRepeater: () => void
+  onSendToIntruder: () => void
   onSaveLog: () => void
   saving: boolean
   onClearHistory: () => void
@@ -271,6 +285,9 @@ function HistoryMenu(props: {
     <div ref={ref} className="context-menu" role="menu" style={{ left: point.x, top: point.y }}>
       <button type="button" role="menuitem" disabled={!props.menu.item} onClick={props.onSendToRepeater}>
         Send to Repeater
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item} onClick={props.onSendToIntruder}>
+        Send to Intruder
       </button>
       <button type="button" role="menuitem" disabled={!props.canClear || props.saving} onClick={props.onSaveLog}>
         Save log

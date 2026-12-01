@@ -9,6 +9,7 @@ export function RepeaterView(props: {
   onChangeUrl: (value: string) => void
   onChangeRequest: (value: string) => void
   onSend: () => void
+  onSendToIntruder: () => void
 }) {
   return (
     <div className="split">
@@ -17,6 +18,9 @@ export function RepeaterView(props: {
           <h2>Repeater</h2>
           <button className="primary" type="button" disabled={props.pending || !props.url.trim() || !props.requestText.trim()} onClick={props.onSend}>
             {props.pending ? 'Sending…' : 'Send'}
+          </button>
+          <button type="button" disabled={!props.requestText.trim()} onClick={props.onSendToIntruder}>
+            Send to Intruder
           </button>
         </div>
         <label className="url-field">

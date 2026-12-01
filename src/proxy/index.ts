@@ -13,7 +13,7 @@ type Inbound =
   | { type: 'intercept'; requests: boolean; responses: boolean }
   | { type: 'decide'; id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text?: string }
   | { type: 'release'; token: number; overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }> }
-  | { type: 'repeat'; token: number; url: string; requestText: string }
+  | { type: 'repeat'; token: number; url: string; requestText: string; source?: 'repeater' | 'intruder' }
   | { type: 'close' }
 
 const parent = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort
@@ -56,7 +56,7 @@ async function handle(message: Inbound): Promise<void> {
       parent?.postMessage({ type: 'released', token: message.token, keys })
     }
     if (message.type === 'repeat') {
-      const result: RepeatResult = await proxy.repeat({ url: message.url, requestText: message.requestText })
+      const result: RepeatResult = await proxy.repeat({ url: message.url, requestText: message.requestText, source: message.source })
       parent?.postMessage({ type: 'repeat-result', token: message.token, result })
     }
     if (message.type === 'close') await proxy.close()

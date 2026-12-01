@@ -30,7 +30,7 @@ export type ProxyController = {
   setIntercept(settings: InterceptSettings): void
   decide(id: number, direction: 'request' | 'response', action: 'forward' | 'drop', text?: string): void
   release(overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }>): string[]
-  repeat(input: { url: string; requestText: string }): Promise<RepeatResult>
+  repeat(input: { url: string; requestText: string; source?: 'repeater' | 'intruder' }): Promise<RepeatResult>
   on(listener: (event: ProxyEvent) => void): () => void
   close(): Promise<void>
 }
@@ -203,7 +203,7 @@ export async function startProxy(options: {
 }
 
 async function repeatRequest(
-  input: { url: string; requestText: string },
+  input: { url: string; requestText: string; source?: 'repeater' | 'intruder' },
   context: { rejectUnauthorized: boolean; nextId: () => number; emit: (event: ProxyEvent) => void },
 ): Promise<RepeatResult> {
   const started = Date.now()
@@ -217,6 +217,7 @@ async function repeatRequest(
   if (target.protocol !== 'http:' && target.protocol !== 'https:') {
     return { ok: false, protocol: '', status: null, responseText: '', error: 'http と https だけ送れます', durationMs: 0 }
   }
+  const source = input.source === 'intruder' ? 'intruder' : 'repeater'
   const secure = target.protocol === 'https:'
   const port = Number(target.port || (secure ? 443 : 80))
   const host = target.hostname
@@ -228,7 +229,7 @@ async function repeatRequest(
       type: 'exchange',
       detail: {
         id,
-        source: 'repeater',
+        source,
         method: requestMethod(input.requestText),
         url: target.toString(),
         status: outcome.status,
@@ -253,7 +254,7 @@ async function repeatRequest(
     const message = error instanceof Error ? error.message : 'repeat failed'
     context.emit({
       type: 'exchange',
-      detail: exchangeError(id, requestMethod(input.requestText), target.toString(), message, started, 'repeater', input.requestText),
+      detail: exchangeError(id, requestMethod(input.requestText), target.toString(), message, started, source, input.requestText),
     })
     return { ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: Date.now() - started }
   }
