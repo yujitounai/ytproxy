@@ -41,7 +41,7 @@ export function createCertificateAuthority(): CertificateAuthority {
 
 export function issueHostCertificate(authority: CertificateAuthority, host: string): { certPem: string; keyPem: string } {
   const { certificate: caCertificate, privateKey } = materialOf(authority)
-  const keys = forge.pki.rsa.generateKeyPair(2048)
+  const keys = leafKeys()
   const certificate = forge.pki.createCertificate()
   certificate.publicKey = keys.publicKey
   certificate.serialNumber = positiveSerial()
@@ -67,6 +67,14 @@ export function issueHostCertificate(authority: CertificateAuthority, host: stri
 export function hostSecureContext(authority: CertificateAuthority, host: string): tls.SecureContext {
   const issued = issueHostCertificate(authority, host)
   return tls.createSecureContext({ cert: issued.certPem, key: issued.keyPem })
+}
+
+// 2048bit RSA 鍵の生成は同期処理で数百 ms〜数秒かかり、その間は全接続が止まる。
+// リーフ証明書の鍵は全ホストで使い回し、ホストごとの生成コストをなくす。
+let sharedLeafKeys: ReturnType<typeof forge.pki.rsa.generateKeyPair> | null = null
+function leafKeys(): ReturnType<typeof forge.pki.rsa.generateKeyPair> {
+  sharedLeafKeys ??= forge.pki.rsa.generateKeyPair(2048)
+  return sharedLeafKeys
 }
 
 function materialOf(authority: CertificateAuthority): AuthorityMaterial {

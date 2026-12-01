@@ -19,6 +19,7 @@ type Inbound =
 const parent = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort
 let proxy: ProxyController | null = null
 let ca: CertificateAuthority | null = null
+let carriedId = 1
 let current = { host: '127.0.0.1', port: 8080, rejectUnauthorized: true }
 
 parent?.on('message', (event) => {
@@ -56,7 +57,20 @@ async function handle(message: Inbound): Promise<void> {
       parent?.postMessage({ type: 'released', token: message.token, keys })
     }
     if (message.type === 'repeat') {
-      const result: RepeatResult = await proxy.repeat({ url: message.url, requestText: message.requestText, source: message.source })
+      let result: RepeatResult
+      try {
+        result = await proxy.repeat({ url: message.url, requestText: message.requestText, source: message.source })
+      } catch (error) {
+        // 送信側の失敗でプロキシ全体を fatal にせず、呼び出し元へエラーとして返す。
+        result = {
+          ok: false,
+          protocol: '',
+          status: null,
+          responseText: '',
+          error: error instanceof Error ? error.message : 'repeat failed',
+          durationMs: 0,
+        }
+      }
       parent?.postMessage({ type: 'repeat-result', token: message.token, result })
     }
     if (message.type === 'close') await proxy.close()
@@ -68,17 +82,19 @@ async function handle(message: Inbound): Promise<void> {
 async function bind(next: { host: string; port: number; rejectUnauthorized: boolean }, restore: boolean): Promise<void> {
   if (!ca) return
   if (proxy) {
+    // 待受を作り直しても ID を 1 に戻さない。履歴の上書きや傍受キーの衝突を防ぐ。
+    carriedId = Math.max(carriedId, proxy.nextId())
     await proxy.close()
     proxy = null
   }
   try {
-    proxy = await startProxy({ ...next, ca })
+    proxy = await startProxy({ ...next, ca, startId: carriedId })
     proxy.on((event) => parent?.postMessage(event))
     current = next
     parent?.postMessage({ type: 'ready', port: proxy.port, host: next.host, restored: false })
   } catch (error) {
     if (!restore) throw error
-    proxy = await startProxy({ ...current, ca })
+    proxy = await startProxy({ ...current, ca, startId: carriedId })
     proxy.on((event) => parent?.postMessage(event))
     const detail = error instanceof Error ? error.message : 'bind failed'
     parent?.postMessage({

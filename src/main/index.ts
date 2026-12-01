@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, utilityProcess, type UtilityProcess } from 'electron'
@@ -7,7 +7,7 @@ import { writeProxyLog } from './log-file.js'
 import { readSettings, writeSettings } from './settings-file.js'
 import { discardSession, openSessionLog, type SessionLog } from './session-log.js'
 import { createBrowser } from './browser.js'
-import { normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
+import { isLoopbackAddress, normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
 import { historySummary, type AppState, type BrowserCommand, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -125,6 +125,10 @@ async function boot(): Promise<void> {
   })
   child.on('message', (message: ChildMessage) => onChild(message))
   child.on('exit', (code) => {
+    for (const resolve of repeaters.values()) {
+      resolve({ ok: false, protocol: '', status: null, responseText: '', error: 'プロキシが終了しました', durationMs: 0 })
+    }
+    repeaters.clear()
     if (error) return
     error = `プロキシが終了しました (${code})`
     publishState()
@@ -223,7 +227,9 @@ function loadRenderer(window: BrowserWindow, view: 'app' | 'browser'): void {
 
 function createSession(): SessionLog {
   const dir = join(app.getPath('temp'), 'ytProxy')
-  mkdirSync(dir, { recursive: true })
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  // 既存のディレクトリでも、他ユーザーから通信履歴を読めないようにする。
+  chmodSync(dir, 0o700)
   for (const name of readdirSync(dir)) {
     if (!deadSessionFile(name)) continue
     rmSync(join(dir, name), { force: true })
@@ -318,6 +324,21 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
   if (!parsed.ok) throw new Error(parsed.error)
   const next = parsed.settings
   const listenChanged = next.host !== saved.host || next.port !== saved.port || next.verifyUpstream !== saved.verifyUpstream
+  if (next.host !== saved.host && !isLoopbackAddress(next.host)) {
+    // 認証のないプロキシを外部に公開すると、LAN 上の誰でもこの Mac の内側へ到達できる。
+    const parent = BrowserWindow.getFocusedWindow() ?? mainWindow
+    const options = {
+      type: 'warning' as const,
+      buttons: ['キャンセル', '公開する'],
+      defaultId: 0,
+      cancelId: 0,
+      title: '外部からの接続を許可しますか',
+      message: `${next.host} で待受すると、同じネットワークの誰でもこのプロキシを認証なしで使えます。`,
+      detail: 'このプロキシ経由で、この Mac 上のサービスや社内ネットワークにも到達できます。信頼できるネットワークでのみ使ってください。',
+    }
+    const choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
+    if (choice.response !== 1) throw new Error('外部公開をキャンセルしました')
+  }
   rememberIntercept({ requests: next.interceptRequests, responses: next.interceptResponses })
   if (!listenChanged) return state()
   if (!child) throw new Error('プロキシが起動していません')
@@ -347,7 +368,17 @@ ipcMain.handle(
     rememberIntercept({ requests: false, responses: false })
     const token = releaseToken++
     const pending = new Promise<string[]>((resolve) => releaseWaiters.set(token, resolve))
-    child?.postMessage({ type: 'release', token, overrides: Array.isArray(overrides) ? overrides : [] })
+    const safeOverrides = Array.isArray(overrides)
+      ? overrides.filter(
+          (item) =>
+            item &&
+            typeof item.id === 'number' &&
+            Number.isInteger(item.id) &&
+            (item.direction === 'request' || item.direction === 'response') &&
+            (item.text === undefined || typeof item.text === 'string'),
+        )
+      : []
+    child?.postMessage({ type: 'release', token, overrides: safeOverrides })
     if (!child) {
       releaseWaiters.delete(token)
       publishState()
@@ -364,12 +395,19 @@ ipcMain.handle(
   (_event, input: { id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text?: string }) => {
     if (!input || (input.direction !== 'request' && input.direction !== 'response')) return
     if (input.action !== 'forward' && input.action !== 'drop') return
+    if (typeof input.id !== 'number' || !Number.isInteger(input.id)) return
+    if (input.text !== undefined && typeof input.text !== 'string') return
     const index = intercepts.findIndex((item) => item.id === input.id && item.direction === input.direction)
     if (index >= 0) intercepts.splice(index, 1)
     child?.postMessage({ type: 'decide', id: input.id, direction: input.direction, action: input.action, text: input.text })
   },
 )
 ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; source?: 'repeater' | 'intruder' }) => {
+  const failure = (message: string): RepeatResult => ({ ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: 0 })
+  if (!input || typeof input.url !== 'string' || typeof input.requestText !== 'string') {
+    return failure('リクエストの形式が正しくありません')
+  }
+  if (!child) return failure('プロキシが起動していません')
   const token = repeatToken++
   return new Promise<RepeatResult>((resolve) => {
     repeaters.set(token, resolve)

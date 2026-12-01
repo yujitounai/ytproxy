@@ -57,6 +57,9 @@ export function createBrowser(host: BrowserHost) {
     const browserSession = session.fromPartition(PARTITION)
     await browserSession.setProxy({ proxyRules: endpoint })
     if (!verified) {
+      // 診断用ブラウザで開くサイトに、カメラ・マイク・位置情報などを自動で許可しない。
+      browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
+      browserSession.setPermissionCheckHandler(() => false)
       installVerify(browserSession, host.getCaPem())
       verified = true
     }
@@ -66,8 +69,15 @@ export function createBrowser(host: BrowserHost) {
   function attach(tab: Tab): void {
     const contents = tab.view.webContents
     contents.setWindowOpenHandler((details) => {
-      void createTab(details.url)
+      if (isAllowedUrl(details.url)) {
+        void createTab(details.url).catch((cause: unknown) => {
+          console.error('[webproxy] new tab', cause)
+        })
+      }
       return { action: 'deny' }
+    })
+    contents.on('will-navigate', (event, url) => {
+      if (!isAllowedUrl(url)) event.preventDefault()
     })
     const refresh = () => {
       tab.title = contents.getTitle()
@@ -197,8 +207,21 @@ export function createBrowser(host: BrowserHost) {
 function normalizeUrl(input: string): string {
   const value = input.trim()
   if (!value || value === 'about:blank') return 'about:blank'
-  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return value
-  return `https://${value}`
+  // http / https 以外(file:, javascript:, chrome: など)は開かない。
+  if (/^https?:\/\//i.test(value)) return isAllowedUrl(value) ? value : 'about:blank'
+  // "localhost:3000" のような host:port は https として扱い、それ以外のスキームは拒否する。
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^[^/\s:]+:\d+(?:[/?#]|$)/.test(value)) return 'about:blank'
+  const candidate = `https://${value}`
+  return isAllowedUrl(candidate) ? candidate : 'about:blank'
+}
+
+function isAllowedUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:' || value === 'about:blank'
+  } catch {
+    return false
+  }
 }
 
 function installVerify(browserSession: Electron.Session, caPem: string): void {
@@ -215,7 +238,9 @@ function installVerify(browserSession: Electron.Session, caPem: string): void {
 function verdict(ca: X509Certificate, hostname: string, certificate: Certificate): number {
   const leaf = readCertificate(certificate.data)
   if (!leaf || !signedByUs(ca, leaf, certificate)) return -3
-  if (leaf.ca) return 0
+  if (leaf.ca) return -3
+  const now = Date.now()
+  if (now < Date.parse(leaf.validFrom) || now > Date.parse(leaf.validTo)) return -3
   return hostnameMatches(leaf, hostname) ? 0 : -2
 }
 

@@ -24,8 +24,14 @@ import {
 import { requestMethod, servePlain, serveTunnel, type ProxyHooks } from './h1.js'
 import { ByteQueue } from './queue.js'
 
+const REPEAT_IDLE_MS = 30_000
+const FIRST_HEAD_TIMEOUT_MS = 30_000
+const CONTEXT_CACHE_LIMIT = 256
+
 export type ProxyController = {
   port: number
+  /** 次に払い出される ID。待受を作り直したときに ID を引き継ぐために使う。 */
+  nextId(): number
   caCertPem: string
   setIntercept(settings: InterceptSettings): void
   decide(id: number, direction: 'request' | 'response', action: 'forward' | 'drop', text?: string): void
@@ -40,6 +46,7 @@ export async function startProxy(options: {
   port?: number
   rejectUnauthorized?: boolean
   ca?: CertificateAuthority
+  startId?: number
 } = {}): Promise<ProxyController> {
   const ca = options.ca ?? createCertificateAuthority()
   const host = options.host ?? '127.0.0.1'
@@ -48,7 +55,7 @@ export async function startProxy(options: {
   const listeners = new Set<(event: ProxyEvent) => void>()
   const holders = new Map<string, (decision: { action: 'forward' | 'drop'; text?: string }) => void>()
   const sockets = new Set<net.Socket>()
-  let next = 1
+  let next = Math.max(1, Math.floor(options.startId ?? 1))
   let intercept: InterceptSettings = { requests: false, responses: false }
   let closed = false
 
@@ -74,6 +81,10 @@ export async function startProxy(options: {
     if (cached) return cached
     const created = hostSecureContext(ca, name)
     contexts.set(key, created)
+    if (contexts.size > CONTEXT_CACHE_LIMIT) {
+      const oldest = contexts.keys().next().value
+      if (oldest !== undefined) contexts.delete(oldest)
+    }
     return created
   }
 
@@ -92,9 +103,13 @@ export async function startProxy(options: {
     socket.on('error', () => {})
     const queue = new ByteQueue(socket)
     let head: Buffer
+    // 最初のリクエストが届かないまま居座る接続(スローロリス)を切る。
+    const firstHeadTimer = setTimeout(() => socket.destroy(), FIRST_HEAD_TIMEOUT_MS)
     try {
       head = await queue.readHeaderBlock()
+      clearTimeout(firstHeadTimer)
     } catch {
+      clearTimeout(firstHeadTimer)
       queue.detach()
       socket.destroy()
       return
@@ -162,6 +177,7 @@ export async function startProxy(options: {
 
   return {
     port,
+    nextId: () => next,
     caCertPem: ca.certPem,
     setIntercept(settings) {
       intercept = { ...settings }
@@ -218,6 +234,16 @@ async function repeatRequest(
     return { ok: false, protocol: '', status: null, responseText: '', error: 'http と https だけ送れます', durationMs: 0 }
   }
   const source = input.source === 'intruder' ? 'intruder' : 'repeater'
+  if (typeof input.requestText !== 'string') {
+    return { ok: false, protocol: '', status: null, responseText: '', error: 'リクエストが不正です', durationMs: 0 }
+  }
+  try {
+    splitRequestLine((input.requestText.split('\n', 1)[0] ?? '').trim())
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'リクエスト行が不正です'
+    context.emit({ type: 'exchange', detail: exchangeError(id, '', target.toString(), message, started, source, input.requestText) })
+    return { ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: Date.now() - started }
+  }
   const secure = target.protocol === 'https:'
   const port = Number(target.port || (secure ? 443 : 80))
   const host = target.hostname
@@ -262,6 +288,7 @@ async function repeatRequest(
 
 async function repeatPlain(host: string, port: number, requestText: string) {
   const socket = await openTcp(host, port)
+  socket.setTimeout(REPEAT_IDLE_MS, () => socket.destroy(new Error('response timeout')))
   socket.write(messageFromEditor(requestText, 'request'))
   const queue = new ByteQueue(socket)
   try {
@@ -274,6 +301,7 @@ async function repeatPlain(host: string, port: number, requestText: string) {
 
 async function repeatSecure(host: string, port: number, requestText: string, rejectUnauthorized: boolean) {
   const socket = await openTls(host, port, rejectUnauthorized)
+  socket.setTimeout(REPEAT_IDLE_MS, () => socket.destroy(new Error('response timeout')))
   try {
     if (socket.alpnProtocol === 'h2') return await repeatHttp2(socket, host, port, requestText)
     socket.write(messageFromEditor(requestText, 'request'))

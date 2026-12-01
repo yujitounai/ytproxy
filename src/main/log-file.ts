@@ -97,7 +97,7 @@ async function writeSqliteLog(filePath: string, items: Iterable<ExchangeDetail>,
 }
 
 async function writeJsonLog(filePath: string, items: Iterable<ExchangeDetail>, savedAt: string): Promise<void> {
-  const stream = createWriteStream(filePath)
+  const stream = createWriteStream(filePath, { mode: 0o600 })
   try {
     await writeChunk(stream, `{"kind":"webproxy-log","version":1,"savedAt":${JSON.stringify(savedAt)},"items":[`)
     let first = true

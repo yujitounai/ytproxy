@@ -168,6 +168,26 @@ describe('proxy', () => {
     expect(result.ok).toBe(true)
     expect(result.responseText).toContain('pong')
   })
+
+  it('returns an error instead of throwing for a malformed Repeater request line', async () => {
+    const proxy = await listen()
+    const result = await proxy.repeat({ url: 'http://127.0.0.1:9/', requestText: 'GARBAGE\nHost: x\n\n' })
+    expect(result.ok).toBe(false)
+    expect(result.error).toContain('bad request line')
+  })
+
+  it('keeps ids increasing when the listener is recreated', async () => {
+    const first = await startProxy({ port: 0, ca })
+    first.setIntercept({ requests: false, responses: false })
+    const result = await first.repeat({ url: 'http://127.0.0.1:9/', requestText: 'GET / HTTP/1.1\nHost: x\n\n' })
+    expect(result.ok).toBe(false)
+    const carried = first.nextId()
+    await first.close()
+    const second = await startProxy({ port: 0, ca, startId: carried })
+    open.push(second)
+    expect(second.nextId()).toBe(carried)
+    expect(carried).toBeGreaterThan(1)
+  })
 })
 
 async function listen(): Promise<ProxyController> {

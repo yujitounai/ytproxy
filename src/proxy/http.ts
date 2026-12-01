@@ -41,6 +41,7 @@ export function parseHead(head: Buffer): { startLine: string; headers: HeaderFie
     const colon = line.indexOf(':')
     if (colon <= 0) throw new Error(`invalid header: ${line}`)
     const name = line.slice(0, colon)
+    if (/[\s]/.test(name)) throw new Error(`invalid header name: ${name}`)
     let value = line.slice(colon + 1)
     if (value.startsWith(' ')) value = value.slice(1)
     headers.push({ name, value })
@@ -118,14 +119,42 @@ function splitHost(value: string, fallbackPort: number): { host: string; port: n
   return { host: value, port: fallbackPort }
 }
 
-export function requestBodyMode(headers: HeaderField[]): BodyMode {
-  const transfer = headerValue(headers, 'transfer-encoding')
-  if (transfer && transfer.toLowerCase().includes('chunked')) return { type: 'chunked' }
-  const length = headerValue(headers, 'content-length')
-  if (length !== undefined) {
-    if (!/^\d+$/.test(length.trim())) throw new Error('bad content-length')
-    return { type: 'length', length: Number(length) }
+function allValues(headers: HeaderField[], name: string): string[] {
+  return headers.filter((header) => header.name.toLowerCase() === name).map((header) => header.value)
+}
+
+// Transfer-Encoding は最後のトークンが chunked のときだけ chunked とみなす。
+// chunked が途中にある、複数ヘッダにまたがるなど曖昧なものは拒否する(request smuggling 対策)。
+function isChunked(headers: HeaderField[]): boolean {
+  const values = allValues(headers, 'transfer-encoding')
+  if (values.length === 0) return false
+  const tokens = values.flatMap((value) => value.split(',')).map((token) => token.trim().toLowerCase()).filter(Boolean)
+  const index = tokens.indexOf('chunked')
+  if (index === -1) {
+    if (tokens.every((token) => token === 'identity')) return false
+    throw new Error('unsupported transfer-encoding')
   }
+  if (index !== tokens.length - 1 || tokens.lastIndexOf('chunked') !== index) throw new Error('ambiguous transfer-encoding')
+  return true
+}
+
+// Content-Length が複数あるときは、すべて同じ数字のときだけ受け付ける。
+function declaredLength(headers: HeaderField[]): number | null {
+  const values = allValues(headers, 'content-length').flatMap((value) => value.split(',')).map((value) => value.trim())
+  if (values.length === 0) return null
+  if (!values.every((value) => /^\d+$/.test(value)) || new Set(values).size !== 1) throw new Error('bad content-length')
+  const length = Number(values[0])
+  if (!Number.isSafeInteger(length)) throw new Error('bad content-length')
+  return length
+}
+
+export function requestBodyMode(headers: HeaderField[]): BodyMode {
+  const length = declaredLength(headers)
+  if (isChunked(headers)) {
+    if (length !== null) throw new Error('both transfer-encoding and content-length')
+    return { type: 'chunked' }
+  }
+  if (length !== null) return { type: 'length', length }
   return { type: 'empty' }
 }
 
@@ -133,13 +162,9 @@ export function responseBodyMode(headers: HeaderField[], method: string, status:
   if (method.toUpperCase() === 'HEAD' || status === 204 || status === 304 || (status >= 100 && status < 200)) {
     return { type: 'empty' }
   }
-  const transfer = headerValue(headers, 'transfer-encoding')
-  if (transfer && transfer.toLowerCase().includes('chunked')) return { type: 'chunked' }
-  const length = headerValue(headers, 'content-length')
-  if (length !== undefined) {
-    if (!/^\d+$/.test(length.trim())) throw new Error('bad content-length')
-    return { type: 'length', length: Number(length) }
-  }
+  if (isChunked(headers)) return { type: 'chunked' }
+  const length = declaredLength(headers)
+  if (length !== null) return { type: 'length', length }
   return { type: 'close' }
 }
 
@@ -317,13 +342,18 @@ export function decodeForDisplay(headers: HeaderField[], body: Buffer, truncated
   let decoded = body
   const encoding = headerValue(headers, 'content-encoding')?.trim().toLowerCase()
   if (encoding && encoding !== 'identity') {
+    // 圧縮爆弾対策: 展開後のサイズに上限を設け、超えたら展開しない。
+    const limit = { maxOutputLength: TEXT_LIMIT }
     try {
-      if (encoding === 'gzip' || encoding === 'x-gzip') decoded = zlib.gunzipSync(body)
-      else if (encoding === 'deflate') decoded = inflateEither(body)
-      else if (encoding === 'br') decoded = zlib.brotliDecompressSync(body)
-      else if (encoding === 'zstd') decoded = zlib.zstdDecompressSync(body)
+      if (encoding === 'gzip' || encoding === 'x-gzip') decoded = zlib.gunzipSync(body, limit)
+      else if (encoding === 'deflate') decoded = inflateEither(body, limit)
+      else if (encoding === 'br') decoded = zlib.brotliDecompressSync(body, limit)
+      else if (encoding === 'zstd') decoded = zlib.zstdDecompressSync(body, limit)
       else return { text: null, note: `[unsupported content-encoding: ${encoding}]` }
-    } catch {
+    } catch (error) {
+      if (error instanceof RangeError || (error as { code?: string } | null)?.code === 'ERR_BUFFER_TOO_LARGE') {
+        return { text: null, note: `[${encoding} body expands beyond ${TEXT_LIMIT} bytes and was not decoded]` }
+      }
       return { text: null, note: `[failed to decode ${encoding} body]` }
     }
   }
@@ -334,11 +364,12 @@ export function decodeForDisplay(headers: HeaderField[], body: Buffer, truncated
   return { text: decoded.toString('utf8'), note: null }
 }
 
-function inflateEither(body: Buffer): Buffer {
+function inflateEither(body: Buffer, options: zlib.ZlibOptions): Buffer {
   try {
-    return zlib.inflateSync(body)
-  } catch {
-    return zlib.inflateRawSync(body)
+    return zlib.inflateSync(body, options)
+  } catch (error) {
+    if (error instanceof RangeError || (error as { code?: string } | null)?.code === 'ERR_BUFFER_TOO_LARGE') throw error
+    return zlib.inflateRawSync(body, options)
   }
 }
 

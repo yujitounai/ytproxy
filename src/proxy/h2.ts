@@ -410,7 +410,7 @@ function readLimited(stream: ServerHttp2Stream, max: number): Promise<Buffer> {
       stream.off('data', onData)
       stream.off('end', onEnd)
       stream.off('error', onError)
-      stream.off('aborted', onEnd)
+      stream.off('aborted', onAbort)
     }
     const onData = (chunk: Buffer) => {
       total += chunk.length
@@ -425,6 +425,11 @@ function readLimited(stream: ServerHttp2Stream, max: number): Promise<Buffer> {
       cleanup()
       resolve(Buffer.concat(chunks))
     }
+    // クライアントが途中で中断した本文は完全な本文として転送しない。
+    const onAbort = () => {
+      cleanup()
+      reject(new Error('aborted'))
+    }
     const onError = (error: Error) => {
       cleanup()
       reject(error)
@@ -432,6 +437,6 @@ function readLimited(stream: ServerHttp2Stream, max: number): Promise<Buffer> {
     stream.on('data', onData)
     stream.on('end', onEnd)
     stream.on('error', onError)
-    stream.on('aborted', onEnd)
+    stream.on('aborted', onAbort)
   })
 }

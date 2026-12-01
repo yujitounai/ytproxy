@@ -2,7 +2,7 @@ import { PassThrough } from 'node:stream'
 import zlib from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { ByteQueue } from '../src/proxy/queue.js'
-import { decodeForDisplay, forwardHead, parseHead, readBody } from '../src/proxy/http.js'
+import { decodeForDisplay, forwardHead, parseHead, readBody, requestBodyMode, responseBodyMode } from '../src/proxy/http.js'
 
 describe('HTTP messages', () => {
   it('keeps header order, case, and duplicates', () => {
@@ -48,5 +48,21 @@ describe('HTTP messages', () => {
     const decoded = decodeForDisplay([{ name: 'Content-Encoding', value: 'zstd' }], compressed, false)
     expect(decoded.text).toBe('{"ok":true}')
     expect(decoded.note).toBeNull()
+  })
+
+  it('refuses to expand a compression bomb', () => {
+    const bomb = zlib.brotliCompressSync(Buffer.alloc(64 * 1024 * 1024))
+    const decoded = decodeForDisplay([{ name: 'Content-Encoding', value: 'br' }], bomb, false)
+    expect(decoded.text).toBeNull()
+    expect(decoded.note).toContain('not decoded')
+  })
+
+  it('rejects ambiguous message framing', () => {
+    expect(() => requestBodyMode([{ name: 'Transfer-Encoding', value: 'chunked' }, { name: 'Content-Length', value: '3' }])).toThrow()
+    expect(() => requestBodyMode([{ name: 'Content-Length', value: '3' }, { name: 'Content-Length', value: '4' }])).toThrow()
+    expect(() => requestBodyMode([{ name: 'Transfer-Encoding', value: 'xchunked' }])).toThrow()
+    expect(() => parseHead(Buffer.from('POST / HTTP/1.1\r\nTransfer-Encoding : chunked'))).toThrow()
+    expect(requestBodyMode([{ name: 'Content-Length', value: '3' }, { name: 'Content-Length', value: '3' }])).toEqual({ type: 'length', length: 3 })
+    expect(responseBodyMode([{ name: 'Transfer-Encoding', value: 'gzip, chunked' }], 'GET', 200)).toEqual({ type: 'chunked' })
   })
 })
