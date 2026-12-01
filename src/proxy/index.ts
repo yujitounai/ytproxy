@@ -11,6 +11,7 @@ type Inbound =
   | { type: 'start'; port?: number; ca: CertificateAuthority; rejectUnauthorized?: boolean }
   | { type: 'intercept'; requests: boolean; responses: boolean }
   | { type: 'decide'; id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text?: string }
+  | { type: 'release'; token: number; overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }> }
   | { type: 'repeat'; token: number; url: string; requestText: string }
   | { type: 'close' }
 
@@ -37,6 +38,10 @@ async function handle(message: Inbound): Promise<void> {
     if (!proxy) return
     if (message.type === 'intercept') proxy.setIntercept({ requests: message.requests, responses: message.responses })
     if (message.type === 'decide') proxy.decide(message.id, message.direction, message.action, message.text)
+    if (message.type === 'release') {
+      const keys = proxy.release(message.overrides)
+      parent?.postMessage({ type: 'released', token: message.token, keys })
+    }
     if (message.type === 'repeat') {
       const result: RepeatResult = await proxy.repeat({ url: message.url, requestText: message.requestText })
       parent?.postMessage({ type: 'repeat-result', token: message.token, result })

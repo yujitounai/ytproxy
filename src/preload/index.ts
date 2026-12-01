@@ -9,6 +9,8 @@ const api = {
   setIntercept: (settings: InterceptSettings): Promise<AppState> => ipcRenderer.invoke('intercept:set', settings),
   decide: (input: { id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text: string }): Promise<void> =>
     ipcRenderer.invoke('intercept:decide', input),
+  release: (overrides: Array<{ id: number; direction: 'request' | 'response'; text?: string }>): Promise<AppState> =>
+    ipcRenderer.invoke('intercept:release', overrides),
   repeat: (input: { url: string; requestText: string }): Promise<RepeatResult> => ipcRenderer.invoke('repeat', input),
   openBrowser: (): Promise<void> => ipcRenderer.invoke('browser:open'),
   browser: (command: BrowserCommand): Promise<void> => ipcRenderer.invoke('browser:command', command),

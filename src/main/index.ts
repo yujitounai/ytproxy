@@ -4,10 +4,9 @@ import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, ipcMain, utilityProcess, type UtilityProcess } from 'electron'
 import { loadCertificateAuthority } from './ca.js'
 import { createBrowser } from './browser.js'
-import type { AppState, BrowserCommand, ExchangeDetail, InterceptItem, InterceptSettings, ProxyEvent, RepeatResult, UiEvent } from '../shared/types.js'
+import { HISTORY_LIMIT, type AppState, type BrowserCommand, type ExchangeDetail, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
-const HISTORY_LIMIT = 400
 
 app.setName('WebProxy')
 app.commandLine.appendSwitch('disable-quic')
@@ -16,6 +15,7 @@ type ChildMessage =
   | { type: 'ready'; port: number }
   | { type: 'fatal'; message: string }
   | { type: 'repeat-result'; token: number; result: RepeatResult }
+  | { type: 'released'; token: number; keys: string[] }
   | ProxyEvent
 
 let caPem = ''
@@ -27,7 +27,10 @@ let error: string | null = null
 const history: ExchangeDetail[] = []
 const intercepts: InterceptItem[] = []
 const repeaters = new Map<number, (result: RepeatResult) => void>()
+const releaseWaiters = new Map<number, (keys: string[]) => void>()
+const forwarded = new Set<string>()
 let repeatToken = 1
+let releaseToken = 1
 
 const browser = createBrowser({
   preloadPath: resolvePreload(),
@@ -88,13 +91,27 @@ function onChild(message: ChildMessage): void {
     repeaters.delete(message.token)
     return
   }
+  if (message.type === 'released') {
+    for (const key of message.keys) forwarded.add(key)
+    for (let index = intercepts.length - 1; index >= 0; index -= 1) {
+      if (forwarded.has(`${intercepts[index].id}:${intercepts[index].direction}`)) intercepts.splice(index, 1)
+    }
+    releaseWaiters.get(message.token)?.(message.keys)
+    releaseWaiters.delete(message.token)
+    broadcast({ type: 'intercept-sync', items: [...intercepts] })
+    return
+  }
   if (message.type === 'exchange') {
+    const existing = history.findIndex((item) => item.id === message.detail.id)
+    if (existing >= 0) history.splice(existing, 1)
     history.unshift(message.detail)
     if (history.length > HISTORY_LIMIT) history.pop()
     broadcast(message)
     return
   }
   if (message.type === 'intercept') {
+    const key = `${message.item.id}:${message.item.direction}`
+    if (forwarded.has(key)) return
     intercepts.push(message.item)
     broadcast(message)
   }
@@ -171,6 +188,25 @@ ipcMain.handle('intercept:set', (_event, settings: InterceptSettings) => {
   publishState()
   return state()
 })
+ipcMain.handle(
+  'intercept:release',
+  (_event, overrides: Array<{ id: number; direction: 'request' | 'response'; text?: string }> | undefined) => {
+    intercept = { requests: false, responses: false }
+    const token = releaseToken++
+    const pending = new Promise<string[]>((resolve) => releaseWaiters.set(token, resolve))
+    child?.postMessage({ type: 'intercept', requests: false, responses: false })
+    child?.postMessage({ type: 'release', token, overrides: Array.isArray(overrides) ? overrides : [] })
+    if (!child) {
+      releaseWaiters.delete(token)
+      publishState()
+      return state()
+    }
+    return pending.then(() => {
+      publishState()
+      return state()
+    })
+  },
+)
 ipcMain.handle(
   'intercept:decide',
   (_event, input: { id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text?: string }) => {

@@ -6,6 +6,8 @@ export function ProxyView(props: {
   history: ExchangeDetail[]
   intercepts: InterceptItem[]
   onDecide: (item: InterceptItem, action: 'forward' | 'drop', text: string) => Promise<void>
+  onForwardAll: () => Promise<void>
+  onDraft: (item: InterceptItem, text: string) => void
   onSendToRepeater: (detail: ExchangeDetail) => void
 }) {
   const [filter, setFilter] = useState('')
@@ -70,7 +72,13 @@ export function ProxyView(props: {
       </section>
       <section className="editor">
         {held ? (
-          <InterceptEditor item={held} pendingCount={props.intercepts.length} onDecide={props.onDecide} />
+          <InterceptEditor
+            item={held}
+            pendingCount={props.intercepts.length}
+            onDecide={props.onDecide}
+            onForwardAll={props.onForwardAll}
+            onDraft={props.onDraft}
+          />
         ) : selected ? (
           <>
             <div className="panel-head">
@@ -101,6 +109,8 @@ function InterceptEditor(props: {
   item: InterceptItem
   pendingCount: number
   onDecide: (item: InterceptItem, action: 'forward' | 'drop', text: string) => Promise<void>
+  onForwardAll: () => Promise<void>
+  onDraft: (item: InterceptItem, text: string) => void
 }) {
   const [draft, setDraft] = useState(props.item.text)
   const [busy, setBusy] = useState(false)
@@ -121,6 +131,16 @@ function InterceptEditor(props: {
     }
   }
 
+  async function forwardAll() {
+    setBusy(true)
+    try {
+      props.onDraft(props.item, props.item.readOnly ? props.item.text : draft)
+      await props.onForwardAll()
+    } finally {
+      setBusy(false)
+    }
+  }
+
   return (
     <>
       <div className="panel-head">
@@ -132,13 +152,25 @@ function InterceptEditor(props: {
           <button type="button" className="primary" disabled={busy} onClick={() => void decide('forward')}>
             Forward
           </button>
+          <button type="button" disabled={busy} onClick={() => void forwardAll()}>
+            Forward all
+          </button>
           <button type="button" className="danger" disabled={busy} onClick={() => void decide('drop')}>
             Drop
           </button>
         </div>
       </div>
       <p className="note url-line">{props.item.method} {props.item.url}</p>
-      <MessagePane text={draft} readOnly={props.item.readOnly} editable resetKey={key} onChange={setDraft} />
+      <MessagePane
+        text={draft}
+        readOnly={props.item.readOnly}
+        editable
+        resetKey={key}
+        onChange={(value) => {
+          setDraft(value)
+          props.onDraft(props.item, value)
+        }}
+      />
     </>
   )
 }

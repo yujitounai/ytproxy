@@ -1,3 +1,5 @@
+export const HISTORY_LIMIT = 2000
+
 export type ExchangeDetail = {
   id: number
   source: 'proxy' | 'repeater'
@@ -59,6 +61,7 @@ export type UiEvent =
   | { type: 'state'; state: AppState }
   | { type: 'exchange'; detail: ExchangeDetail }
   | { type: 'intercept'; item: InterceptItem }
+  | { type: 'intercept-sync'; items: InterceptItem[] }
   | { type: 'browser-tabs'; tabs: BrowserTab[] }
 
 export type BrowserCommand =

@@ -102,6 +102,55 @@ describe('proxy', () => {
     expect(seen.bytes.length).toBe(0)
   })
 
+  it('forwards the held requests and stops intercepting', async () => {
+    const seen: string[] = []
+    const server = net.createServer((socket) => {
+      const chunks: Buffer[] = []
+      socket.on('data', (chunk) => {
+        chunks.push(chunk)
+        const all = Buffer.concat(chunks)
+        const end = all.indexOf(Buffer.from('\r\n\r\n'))
+        if (end === -1) return
+        seen.push(all.subarray(0, end + 4).toString('latin1'))
+        socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok')
+      })
+    })
+    await listenServer(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    open.push({ close: () => new Promise((resolve) => server.close(() => resolve())) })
+    const proxy = await listen()
+    proxy.setIntercept({ requests: true, responses: false })
+    const items: InterceptItem[] = []
+    proxy.on((event) => {
+      if (event.type === 'intercept') items.push(event.item)
+    })
+    const first = sendRaw(
+      proxy.port,
+      `GET http://127.0.0.1:${address.port}/one HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\nX-One: a\r\n\r\n`,
+    )
+    const second = sendRaw(
+      proxy.port,
+      `GET http://127.0.0.1:${address.port}/two HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\nX-Two: c\r\n\r\n`,
+    )
+    await waitFor(() => items.length >= 2)
+    expect(seen).toHaveLength(0)
+    const edited = items.find((item) => item.text.includes('X-One: a'))
+    expect(edited).toBeTruthy()
+    proxy.release([{ id: edited!.id, direction: 'request', text: edited!.text.replace('X-One: a', 'X-One: b') }])
+    expect(await first).toContain('200')
+    expect(await second).toContain('200')
+    expect(seen.some((request) => request.includes('X-One: b') && !request.includes('X-One: a'))).toBe(true)
+    expect(seen.some((request) => request.includes('X-Two: c'))).toBe(true)
+    const third = await sendRaw(
+      proxy.port,
+      `GET http://127.0.0.1:${address.port}/three HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\nX-Three: d\r\n\r\n`,
+    )
+    expect(third).toContain('200')
+    expect(items).toHaveLength(2)
+    expect(seen.some((request) => request.includes('X-Three: d'))).toBe(true)
+  })
+
   it('replays a request from Repeater', async () => {
     const server = http.createServer((_req, res) => {
       res.setHeader('content-type', 'text/plain')

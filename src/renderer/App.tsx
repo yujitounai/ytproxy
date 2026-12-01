@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import type { AppState, ExchangeDetail, InterceptItem, RepeatResult } from '@shared/types'
+import { useEffect, useRef, useState } from 'react'
+import { HISTORY_LIMIT, type AppState, type ExchangeDetail, type InterceptItem, type RepeatResult } from '@shared/types'
 import { BrowserChrome } from './BrowserChrome'
 import { ProxyView } from './ProxyView'
 import { RepeaterView } from './RepeaterView'
@@ -21,6 +21,7 @@ function Workbench() {
   const [repeatResult, setRepeatResult] = useState<RepeatResult | null>(null)
   const [repeatPending, setRepeatPending] = useState(false)
   const [removed] = useState(() => new Set<string>())
+  const draftRef = useRef<{ key: string; text: string } | null>(null)
 
   useEffect(() => {
     const api = window.webproxy
@@ -36,6 +37,9 @@ function Workbench() {
         setIntercepts((current) => (current.some((item) => holdKey(item) === key) ? current : [...current, event.item]))
         setPane('proxy')
       }
+      if (event.type === 'intercept-sync') {
+        setIntercepts(event.items.filter((item) => !removed.has(holdKey(item))))
+      }
     })
     void api.getState().then(setState)
     void api.getHistory().then((items) => setHistory((current) => mergeHistory(current, items)))
@@ -47,6 +51,20 @@ function Workbench() {
     removed.add(holdKey(item))
     setIntercepts((current) => current.filter((entry) => holdKey(entry) !== holdKey(item)))
     await window.webproxy?.decide({ id: item.id, direction: item.direction, action, text })
+  }
+
+  async function forwardAll() {
+    const snapshot = intercepts.slice()
+    for (const item of snapshot) removed.add(holdKey(item))
+    setIntercepts([])
+    const next = await window.webproxy?.release(
+      snapshot.map((item) => {
+        const edited = draftRef.current
+        const text = edited && edited.key === holdKey(item) && edited.text !== item.text ? edited.text : undefined
+        return text === undefined ? { id: item.id, direction: item.direction } : { id: item.id, direction: item.direction, text }
+      }),
+    )
+    if (next) setState(next)
   }
 
   async function send() {
@@ -87,6 +105,9 @@ function Workbench() {
           />
           Intercept responses
         </label>
+        <button type="button" disabled={intercepts.length === 0} onClick={() => void forwardAll()}>
+          Forward all
+        </button>
         <span className="spacer" />
         <button type="button" className={pane === 'proxy' ? 'active' : ''} onClick={() => setPane('proxy')}>
           Proxy
@@ -100,7 +121,16 @@ function Workbench() {
       </header>
       {state.error ? <p className="banner">{state.error}</p> : null}
       {pane === 'proxy' ? (
-        <ProxyView history={history} intercepts={intercepts} onDecide={decide} onSendToRepeater={sendToRepeater} />
+        <ProxyView
+          history={history}
+          intercepts={intercepts}
+          onDecide={decide}
+          onForwardAll={forwardAll}
+          onDraft={(item, text) => {
+            draftRef.current = { key: holdKey(item), text }
+          }}
+          onSendToRepeater={sendToRepeater}
+        />
       ) : (
         <RepeaterView
           url={repeatUrl}
@@ -123,5 +153,5 @@ function holdKey(item: InterceptItem): string {
 function mergeHistory(current: ExchangeDetail[], incoming: ExchangeDetail[]): ExchangeDetail[] {
   const map = new Map<number, ExchangeDetail>()
   for (const item of [...current, ...incoming]) map.set(item.id, item)
-  return [...map.values()].sort((a, b) => b.id - a.id).slice(0, 400)
+  return [...map.values()].sort((a, b) => b.id - a.id).slice(0, HISTORY_LIMIT)
 }

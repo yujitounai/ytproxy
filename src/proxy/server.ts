@@ -29,6 +29,7 @@ export type ProxyController = {
   caCertPem: string
   setIntercept(settings: InterceptSettings): void
   decide(id: number, direction: 'request' | 'response', action: 'forward' | 'drop', text?: string): void
+  release(overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }>): string[]
   repeat(input: { url: string; requestText: string }): Promise<RepeatResult>
   on(listener: (event: ProxyEvent) => void): () => void
   close(): Promise<void>
@@ -59,6 +60,8 @@ export async function startProxy(options: {
     nextId: () => next++,
     emit: (detail) => emit({ type: 'exchange', detail }),
     hold: (item) => {
+      const armed = item.direction === 'request' ? intercept.requests : intercept.responses
+      if (!armed) return Promise.resolve({ action: 'forward' as const })
       emit({ type: 'intercept', item })
       return new Promise((resolve) => {
         holders.set(`${item.id}:${item.direction}`, resolve)
@@ -168,6 +171,16 @@ export async function startProxy(options: {
       if (!resolve) return
       holders.delete(`${id}:${direction}`)
       resolve({ action, text })
+    },
+    release(overrides = []) {
+      intercept = { requests: false, responses: false }
+      const pending = [...holders.entries()]
+      holders.clear()
+      for (const [key, resolve] of pending) {
+        const override = overrides.find((item) => `${item.id}:${item.direction}` === key)
+        resolve({ action: 'forward', text: override?.text })
+      }
+      return pending.map(([key]) => key)
     },
     repeat(input) {
       return repeatRequest(input, { rejectUnauthorized, nextId: () => next++, emit })
