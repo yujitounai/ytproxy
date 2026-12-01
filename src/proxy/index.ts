@@ -8,7 +8,8 @@ type ParentPort = {
 }
 
 type Inbound =
-  | { type: 'start'; port?: number; ca: CertificateAuthority; rejectUnauthorized?: boolean }
+  | { type: 'start'; host?: string; port?: number; ca: CertificateAuthority; rejectUnauthorized?: boolean }
+  | { type: 'rebind'; host: string; port: number; rejectUnauthorized: boolean }
   | { type: 'intercept'; requests: boolean; responses: boolean }
   | { type: 'decide'; id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text?: string }
   | { type: 'release'; token: number; overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }> }
@@ -17,6 +18,8 @@ type Inbound =
 
 const parent = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort
 let proxy: ProxyController | null = null
+let ca: CertificateAuthority | null = null
+let current = { host: '127.0.0.1', port: 8080, rejectUnauthorized: true }
 
 parent?.on('message', (event) => {
   const data = event && typeof event === 'object' && 'data' in event ? event.data : event
@@ -26,13 +29,23 @@ parent?.on('message', (event) => {
 async function handle(message: Inbound): Promise<void> {
   try {
     if (message.type === 'start') {
-      proxy = await startProxy({
-        port: message.port ?? 8080,
-        ca: message.ca,
-        rejectUnauthorized: message.rejectUnauthorized !== false,
-      })
-      proxy.on((event) => parent?.postMessage(event))
-      parent?.postMessage({ type: 'ready', port: proxy.port })
+      ca = message.ca
+      await bind(
+        {
+          host: message.host ?? '127.0.0.1',
+          port: message.port ?? 8080,
+          rejectUnauthorized: message.rejectUnauthorized !== false,
+        },
+        false,
+      )
+      return
+    }
+    if (message.type === 'rebind') {
+      if (!ca) return
+      await bind(
+        { host: message.host, port: message.port, rejectUnauthorized: message.rejectUnauthorized },
+        true,
+      )
       return
     }
     if (!proxy) return
@@ -49,5 +62,31 @@ async function handle(message: Inbound): Promise<void> {
     if (message.type === 'close') await proxy.close()
   } catch (error) {
     parent?.postMessage({ type: 'fatal', message: error instanceof Error ? error.message : 'proxy failed' })
+  }
+}
+
+async function bind(next: { host: string; port: number; rejectUnauthorized: boolean }, restore: boolean): Promise<void> {
+  if (!ca) return
+  if (proxy) {
+    await proxy.close()
+    proxy = null
+  }
+  try {
+    proxy = await startProxy({ ...next, ca })
+    proxy.on((event) => parent?.postMessage(event))
+    current = next
+    parent?.postMessage({ type: 'ready', port: proxy.port, host: next.host, restored: false })
+  } catch (error) {
+    if (!restore) throw error
+    proxy = await startProxy({ ...current, ca })
+    proxy.on((event) => parent?.postMessage(event))
+    const detail = error instanceof Error ? error.message : 'bind failed'
+    parent?.postMessage({
+      type: 'ready',
+      port: proxy.port,
+      host: current.host,
+      restored: true,
+      message: `待受を変更できませんでした (${detail})。以前の待受を続けます。`,
+    })
   }
 }

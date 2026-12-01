@@ -66,7 +66,10 @@ export type RepeatResult = {
 }
 
 export type AppState = {
+  host: string
   port: number | null
+  preferredPort: number
+  verifyUpstream: boolean
   interceptRequests: boolean
   interceptResponses: boolean
   error: string | null

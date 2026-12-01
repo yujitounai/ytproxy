@@ -4,8 +4,10 @@ import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, utilityProcess, type UtilityProcess } from 'electron'
 import { loadCertificateAuthority } from './ca.js'
 import { writeProxyLog } from './log-file.js'
+import { readSettings, writeSettings } from './settings-file.js'
 import { discardSession, openSessionLog, type SessionLog } from './session-log.js'
 import { createBrowser } from './browser.js'
+import { normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
 import { historySummary, type AppState, type BrowserCommand, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -14,7 +16,7 @@ app.setName('WebProxy')
 app.commandLine.appendSwitch('disable-quic')
 
 type ChildMessage =
-  | { type: 'ready'; port: number }
+  | { type: 'ready'; port: number; host: string; restored?: boolean; message?: string }
   | { type: 'fatal'; message: string }
   | { type: 'repeat-result'; token: number; result: RepeatResult }
   | { type: 'released'; token: number; keys: string[] }
@@ -27,6 +29,17 @@ let port: number | null = null
 let intercept: InterceptSettings = { requests: false, responses: false }
 let error: string | null = null
 let session: SessionLog | null = null
+let settingsPath = ''
+let saved: ProxySettings = {
+  host: '127.0.0.1',
+  port: 8080,
+  verifyUpstream: true,
+  interceptRequests: false,
+  interceptResponses: false,
+}
+let liveHost = saved.host
+let pendingSettings: ProxySettings | null = null
+let rebindWaiter: { resolve: () => void; reject: (error: Error) => void } | null = null
 const intercepts: InterceptItem[] = []
 const repeaters = new Map<number, (result: RepeatResult) => void>()
 const releaseWaiters = new Map<number, (keys: string[]) => void>()
@@ -37,7 +50,7 @@ let releaseToken = 1
 const browser = createBrowser({
   preloadPath: resolvePreload(),
   getCaPem: () => caPem,
-  getPort: () => port,
+  getProxyEndpoint: () => (port === null ? null : proxyRule(liveHost, port)),
   loadChrome(window) {
     loadRenderer(window, 'browser')
   },
@@ -45,7 +58,15 @@ const browser = createBrowser({
 })
 
 function state(): AppState {
-  return { port, interceptRequests: intercept.requests, interceptResponses: intercept.responses, error }
+  return {
+    host: liveHost,
+    port,
+    preferredPort: saved.port,
+    verifyUpstream: saved.verifyUpstream,
+    interceptRequests: intercept.requests,
+    interceptResponses: intercept.responses,
+    error,
+  }
 }
 
 function broadcast(event: UiEvent): void {
@@ -56,6 +77,42 @@ function broadcast(event: UiEvent): void {
 
 function publishState(): void {
   broadcast({ type: 'state', state: state() })
+}
+
+function finishListen(message: Extract<ChildMessage, { type: 'ready' }>): void {
+  liveHost = message.host
+  port = message.port
+  if (message.restored) {
+    error = message.message ?? '待受を変更できませんでした'
+    pendingSettings = null
+    rebindWaiter?.reject(new Error(error))
+  } else {
+    if (pendingSettings) {
+      saved = pendingSettings
+      if (settingsPath) writeSettings(settingsPath, saved)
+      pendingSettings = null
+    }
+    error = null
+    rebindWaiter?.resolve()
+  }
+  rebindWaiter = null
+  intercept = { requests: saved.interceptRequests, responses: saved.interceptResponses }
+  intercepts.splice(0, intercepts.length)
+  child?.postMessage({ type: 'intercept', requests: intercept.requests, responses: intercept.responses })
+  broadcast({ type: 'intercept-sync', items: [] })
+  void browser.applyProxy().catch((cause: unknown) => {
+    console.error('[webproxy] browser proxy', cause)
+  })
+  console.log(`[webproxy] listening ${liveHost}:${port}`)
+  publishState()
+}
+
+function rememberIntercept(next: InterceptSettings): void {
+  intercept = next
+  saved = { ...saved, interceptRequests: next.requests, interceptResponses: next.responses }
+  if (settingsPath) writeSettings(settingsPath, saved)
+  child?.postMessage({ type: 'intercept', requests: next.requests, responses: next.responses })
+  publishState()
 }
 
 async function boot(): Promise<void> {
@@ -72,19 +129,25 @@ async function boot(): Promise<void> {
     error = `プロキシが終了しました (${code})`
     publishState()
   })
-  child.postMessage({ type: 'start', port: 8080, ca, rejectUnauthorized: true })
+  child.postMessage({
+    type: 'start',
+    host: saved.host,
+    port: saved.port,
+    ca,
+    rejectUnauthorized: saved.verifyUpstream,
+  })
 }
 
 function onChild(message: ChildMessage): void {
   if (message.type === 'ready') {
-    port = message.port
-    error = null
-    console.log(`[webproxy] listening 127.0.0.1:${port}`)
-    publishState()
+    finishListen(message)
     return
   }
   if (message.type === 'fatal') {
     error = message.message
+    pendingSettings = null
+    rebindWaiter?.reject(new Error(message.message))
+    rebindWaiter = null
     publishState()
     return
   }
@@ -194,6 +257,10 @@ app.whenReady().then(() => {
   } catch (cause) {
     error = cause instanceof Error ? cause.message : '履歴を開けませんでした'
   }
+  settingsPath = join(app.getPath('userData'), 'settings.json')
+  saved = readSettings(settingsPath)
+  liveHost = saved.host
+  intercept = { requests: saved.interceptRequests, responses: saved.interceptResponses }
   void boot().catch((cause: unknown) => {
     error = cause instanceof Error ? cause.message : '起動に失敗しました'
     publishState()
@@ -246,19 +313,40 @@ ipcMain.handle('history:save', async () => {
   return chosen.filePath
 })
 ipcMain.handle('intercepts:get', () => intercepts)
+ipcMain.handle('settings:apply', async (_event, input: unknown) => {
+  const parsed = normalizeSettings(input)
+  if (!parsed.ok) throw new Error(parsed.error)
+  const next = parsed.settings
+  const listenChanged = next.host !== saved.host || next.port !== saved.port || next.verifyUpstream !== saved.verifyUpstream
+  rememberIntercept({ requests: next.interceptRequests, responses: next.interceptResponses })
+  if (!listenChanged) return state()
+  if (!child) throw new Error('プロキシが起動していません')
+  pendingSettings = next
+  const done = new Promise<void>((resolve, reject) => {
+    rebindWaiter = { resolve, reject }
+  })
+  child.postMessage({ type: 'rebind', host: next.host, port: next.port, rejectUnauthorized: next.verifyUpstream })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('待受の変更がタイムアウトしました')), 10000)
+  })
+  try {
+    await Promise.race([done, timeout])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+  return state()
+})
 ipcMain.handle('intercept:set', (_event, settings: InterceptSettings) => {
-  intercept = { requests: Boolean(settings?.requests), responses: Boolean(settings?.responses) }
-  child?.postMessage({ type: 'intercept', requests: intercept.requests, responses: intercept.responses })
-  publishState()
+  rememberIntercept({ requests: Boolean(settings?.requests), responses: Boolean(settings?.responses) })
   return state()
 })
 ipcMain.handle(
   'intercept:release',
   (_event, overrides: Array<{ id: number; direction: 'request' | 'response'; text?: string }> | undefined) => {
-    intercept = { requests: false, responses: false }
+    rememberIntercept({ requests: false, responses: false })
     const token = releaseToken++
     const pending = new Promise<string[]>((resolve) => releaseWaiters.set(token, resolve))
-    child?.postMessage({ type: 'intercept', requests: false, responses: false })
     child?.postMessage({ type: 'release', token, overrides: Array.isArray(overrides) ? overrides : [] })
     if (!child) {
       releaseWaiters.delete(token)

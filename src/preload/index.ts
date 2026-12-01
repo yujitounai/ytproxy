@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { ProxySettings } from '../shared/settings.js'
 import type { AppState, BrowserCommand, BrowserTab, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings, RepeatResult, UiEvent } from '../shared/types.js'
 
 const api = {
@@ -9,6 +10,7 @@ const api = {
   saveLog: (): Promise<string | null> => ipcRenderer.invoke('history:save'),
   getIntercepts: (): Promise<InterceptItem[]> => ipcRenderer.invoke('intercepts:get'),
   getTabs: (): Promise<BrowserTab[]> => ipcRenderer.invoke('browser:tabs'),
+  applySettings: (settings: ProxySettings): Promise<AppState> => ipcRenderer.invoke('settings:apply', settings),
   setIntercept: (settings: InterceptSettings): Promise<AppState> => ipcRenderer.invoke('intercept:set', settings),
   decide: (input: { id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text: string }): Promise<void> =>
     ipcRenderer.invoke('intercept:decide', input),

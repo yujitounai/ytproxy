@@ -9,7 +9,7 @@ const PARTITION = 'persist:webproxy'
 type BrowserHost = {
   preloadPath: string
   getCaPem: () => string
-  getPort: () => number | null
+  getProxyEndpoint: () => string | null
   loadChrome: (window: BrowserWindow) => void
   broadcast: (event: UiEvent) => void
 }
@@ -26,7 +26,7 @@ export function createBrowser(host: BrowserHost) {
   let tabs: Tab[] = []
   let activeId = 0
   let nextId = 1
-  let sessionReady: Promise<void> | null = null
+  let verified = false
 
   function publish(): void {
     const payload: BrowserTab[] = tabs.map((tab) => ({
@@ -52,17 +52,14 @@ export function createBrowser(host: BrowserHost) {
   }
 
   async function ensureSession(): Promise<Electron.Session> {
+    const endpoint = host.getProxyEndpoint()
+    if (!endpoint) throw new Error('プロキシがまだ待受を始めていません')
     const browserSession = session.fromPartition(PARTITION)
-    if (!sessionReady) {
-      const port = host.getPort()
-      if (!port) throw new Error('プロキシがまだ待受を始めていません')
-      sessionReady = browserSession
-        .setProxy({ proxyRules: `http://127.0.0.1:${port}` })
-        .then(() => {
-          installVerify(browserSession, host.getCaPem())
-        })
+    await browserSession.setProxy({ proxyRules: endpoint })
+    if (!verified) {
+      installVerify(browserSession, host.getCaPem())
+      verified = true
     }
-    await sessionReady
     return browserSession
   }
 
@@ -184,6 +181,7 @@ export function createBrowser(host: BrowserHost) {
 
   return {
     open,
+    applyProxy: ensureSession,
     command,
     tabs(): BrowserTab[] {
       return tabs.map((tab) => ({

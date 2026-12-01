@@ -460,7 +460,9 @@ function acceptTls(socket: net.Socket, secureContext: tls.SecureContext, alpn: s
 }
 
 function listen(server: net.Server, host: string, preferred: number): Promise<number> {
-  const ports = preferred === 0 ? [0] : [preferred, ...Array.from({ length: 10 }, (_, index) => preferred + 1 + index)]
+  if (preferred === 0) return tryPorts(server, host, [0])
+  const ports: number[] = []
+  for (let port = preferred; ports.length < 11 && port <= 65535; port += 1) ports.push(port)
   return tryPorts(server, host, ports)
 }
 

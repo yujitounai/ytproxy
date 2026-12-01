@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, RepeatResult } from '@shared/types'
+import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings, RepeatResult } from '@shared/types'
 import { BrowserChrome } from './BrowserChrome'
 import { ProxyView } from './ProxyView'
 import { RepeaterView } from './RepeaterView'
+import { SettingsView } from './SettingsView'
 
 const DEFAULT_REQUEST = 'GET / HTTP/1.1\nHost: example.com\nAccept: */*\n'
 
@@ -12,10 +13,18 @@ export function App() {
 }
 
 function Workbench() {
-  const [state, setState] = useState<AppState>({ port: null, interceptRequests: false, interceptResponses: false, error: null })
+  const [state, setState] = useState<AppState>({
+    host: '127.0.0.1',
+    port: null,
+    preferredPort: 8080,
+    verifyUpstream: true,
+    interceptRequests: false,
+    interceptResponses: false,
+    error: null,
+  })
   const [history, setHistory] = useState<HistorySummary[]>([])
   const [intercepts, setIntercepts] = useState<InterceptItem[]>([])
-  const [pane, setPane] = useState<'proxy' | 'repeater'>('proxy')
+  const [pane, setPane] = useState<'proxy' | 'repeater' | 'settings'>('proxy')
   const [repeatUrl, setRepeatUrl] = useState('https://example.com/')
   const [repeatRequest, setRepeatRequest] = useState(DEFAULT_REQUEST)
   const [repeatResult, setRepeatResult] = useState<RepeatResult | null>(null)
@@ -80,6 +89,11 @@ function Workbench() {
 
   const loadDetail = useCallback((id: number) => window.webproxy?.getHistoryItem(id) ?? Promise.resolve(null), [])
 
+  async function changeIntercept(settings: InterceptSettings) {
+    const next = await window.webproxy?.setIntercept(settings)
+    if (next) setState(next)
+  }
+
   function clearHistory() {
     void window.webproxy?.clearHistory()
   }
@@ -95,12 +109,12 @@ function Workbench() {
     <div className="app">
       <header className="topbar">
         <strong>WebProxy</strong>
-        <span className="muted">{state.port ? `127.0.0.1:${state.port}` : '起動中'}</span>
+        <span className="muted">{state.port === null ? '起動中' : formatEndpoint(state.host, state.port)}</span>
         <label>
           <input
             type="checkbox"
             checked={state.interceptRequests}
-            onChange={(event) => void window.webproxy?.setIntercept({ requests: event.target.checked, responses: state.interceptResponses })}
+            onChange={(event) => void changeIntercept({ requests: event.target.checked, responses: state.interceptResponses })}
           />
           Intercept requests
         </label>
@@ -108,7 +122,7 @@ function Workbench() {
           <input
             type="checkbox"
             checked={state.interceptResponses}
-            onChange={(event) => void window.webproxy?.setIntercept({ requests: state.interceptRequests, responses: event.target.checked })}
+            onChange={(event) => void changeIntercept({ requests: state.interceptRequests, responses: event.target.checked })}
           />
           Intercept responses
         </label>
@@ -121,6 +135,9 @@ function Workbench() {
         </button>
         <button type="button" className={pane === 'repeater' ? 'active' : ''} onClick={() => setPane('repeater')}>
           Repeater
+        </button>
+        <button type="button" className={pane === 'settings' ? 'active' : ''} onClick={() => setPane('settings')}>
+          Settings
         </button>
         <button type="button" className="primary" disabled={!state.port} onClick={() => void window.webproxy?.openBrowser()}>
           Open Browser
@@ -140,7 +157,7 @@ function Workbench() {
           onClearHistory={clearHistory}
           loadDetail={loadDetail}
         />
-      ) : (
+      ) : pane === 'repeater' ? (
         <RepeaterView
           url={repeatUrl}
           requestText={repeatRequest}
@@ -150,9 +167,22 @@ function Workbench() {
           onChangeRequest={setRepeatRequest}
           onSend={() => void send()}
         />
+      ) : (
+        <SettingsView
+          state={state}
+          onApply={async (settings) => {
+            const next = await window.webproxy?.applySettings({ ...settings, port: Number(settings.port) })
+            if (next) setState(next)
+          }}
+          onIntercept={(settings) => void changeIntercept(settings)}
+        />
       )}
     </div>
   )
+}
+
+function formatEndpoint(host: string, port: number): string {
+  return host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`
 }
 
 function holdKey(item: InterceptItem): string {

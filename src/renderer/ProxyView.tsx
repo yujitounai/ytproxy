@@ -130,7 +130,7 @@ export function ProxyView(props: {
               {rows.length === 0 ? (
                 <tr className="empty-row">
                   <td colSpan={6} className="empty">
-                    履歴はまだありません。Open Browser から開くか、127.0.0.1 の待受へプロキシ設定したクライアントから送ってください。
+                    履歴はまだありません。Open Browser から開くか、上部の待受アドレスへプロキシを向けたクライアントから送ってください。
                   </td>
                 </tr>
               ) : (
