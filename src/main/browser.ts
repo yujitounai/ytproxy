@@ -1,0 +1,253 @@
+import { X509Certificate } from 'node:crypto'
+import net from 'node:net'
+import { BrowserWindow, WebContentsView, session, type Certificate } from 'electron'
+import type { BrowserCommand, BrowserTab, UiEvent } from '../shared/types.js'
+
+const CHROME_HEIGHT = 72
+const PARTITION = 'persist:webproxy'
+
+type BrowserHost = {
+  preloadPath: string
+  getCaPem: () => string
+  getPort: () => number | null
+  loadChrome: (window: BrowserWindow) => void
+  broadcast: (event: UiEvent) => void
+}
+
+type Tab = {
+  id: number
+  view: WebContentsView
+  title: string
+  url: string
+}
+
+export function createBrowser(host: BrowserHost) {
+  let window: BrowserWindow | null = null
+  let tabs: Tab[] = []
+  let activeId = 0
+  let nextId = 1
+  let sessionReady: Promise<void> | null = null
+
+  function publish(): void {
+    const payload: BrowserTab[] = tabs.map((tab) => ({
+      id: tab.id,
+      title: tab.title || 'New Tab',
+      url: tab.url,
+      active: tab.id === activeId,
+    }))
+    host.broadcast({ type: 'browser-tabs', tabs: payload })
+  }
+
+  function layout(): void {
+    if (!window) return
+    const [width, height] = window.getContentSize()
+    for (const tab of tabs) {
+      tab.view.setVisible(tab.id === activeId)
+      tab.view.setBounds({ x: 0, y: CHROME_HEIGHT, width, height: Math.max(0, height - CHROME_HEIGHT) })
+    }
+  }
+
+  function active(): Tab | undefined {
+    return tabs.find((tab) => tab.id === activeId) ?? tabs[0]
+  }
+
+  async function ensureSession(): Promise<Electron.Session> {
+    const browserSession = session.fromPartition(PARTITION)
+    if (!sessionReady) {
+      const port = host.getPort()
+      if (!port) throw new Error('プロキシがまだ待受を始めていません')
+      sessionReady = browserSession
+        .setProxy({ proxyRules: `http://127.0.0.1:${port}` })
+        .then(() => {
+          installVerify(browserSession, host.getCaPem())
+        })
+    }
+    await sessionReady
+    return browserSession
+  }
+
+  function attach(tab: Tab): void {
+    const contents = tab.view.webContents
+    contents.setWindowOpenHandler((details) => {
+      void createTab(details.url)
+      return { action: 'deny' }
+    })
+    const refresh = () => {
+      tab.title = contents.getTitle()
+      tab.url = contents.getURL() || tab.url
+      publish()
+    }
+    contents.on('page-title-updated', refresh)
+    contents.on('did-navigate', refresh)
+    contents.on('did-navigate-in-page', refresh)
+    contents.on('page-favicon-updated', refresh)
+  }
+
+  async function createTab(rawUrl?: string): Promise<void> {
+    const browserSession = await ensureSession()
+    if (!window) return
+    const view = new WebContentsView({
+      webPreferences: {
+        session: browserSession,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    })
+    const tab: Tab = { id: nextId++, view, title: 'New Tab', url: 'about:blank' }
+    tabs.push(tab)
+    activeId = tab.id
+    window.contentView.addChildView(view)
+    attach(tab)
+    layout()
+    publish()
+    const target = normalizeUrl(rawUrl || 'about:blank')
+    tab.url = target
+    if (target !== 'about:blank') await view.webContents.loadURL(target)
+    publish()
+  }
+
+  async function open(): Promise<void> {
+    await ensureSession()
+    if (window) {
+      window.show()
+      window.focus()
+      if (tabs.length === 0) await createTab('about:blank')
+      return
+    }
+    window = new BrowserWindow({
+      width: 1200,
+      height: 800,
+      minWidth: 720,
+      minHeight: 480,
+      title: 'WebProxy Browser',
+      backgroundColor: '#161616',
+      webPreferences: {
+        preload: host.preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+      },
+    })
+    window.on('resize', layout)
+    window.on('closed', () => {
+      tabs = []
+      window = null
+      publish()
+    })
+    host.loadChrome(window)
+    await createTab('about:blank')
+  }
+
+  async function command(input: BrowserCommand): Promise<void> {
+    if (input.type !== 'clear-storage' && !window) return
+    if (input.type === 'back') active()?.view.webContents.navigationHistory.goBack()
+    if (input.type === 'forward') active()?.view.webContents.navigationHistory.goForward()
+    if (input.type === 'reload') active()?.view.webContents.reload()
+    if (input.type === 'navigate') {
+      const tab = active()
+      if (!tab) return
+      const target = normalizeUrl(input.url)
+      tab.url = target
+      publish()
+      if (target === 'about:blank') await tab.view.webContents.loadURL('about:blank')
+      else await tab.view.webContents.loadURL(target)
+    }
+    if (input.type === 'new-tab') await createTab(input.url)
+    if (input.type === 'close-tab') {
+      const index = tabs.findIndex((tab) => tab.id === input.id)
+      const tab = tabs[index]
+      if (!tab || !window) return
+      window.contentView.removeChildView(tab.view)
+      tabs.splice(index, 1)
+      if (activeId === tab.id) activeId = tabs[Math.max(0, index - 1)]?.id ?? 0
+      if (tabs.length === 0) await createTab('about:blank')
+      else {
+        layout()
+        publish()
+      }
+    }
+    if (input.type === 'select-tab') {
+      if (!tabs.some((tab) => tab.id === input.id)) return
+      activeId = input.id
+      layout()
+      publish()
+    }
+    if (input.type === 'devtools') active()?.view.webContents.openDevTools({ mode: 'detach' })
+    if (input.type === 'clear-storage') {
+      const browserSession = await ensureSession()
+      await browserSession.clearStorageData()
+      await browserSession.clearCache()
+      active()?.view.webContents.reload()
+    }
+  }
+
+  return {
+    open,
+    command,
+    tabs(): BrowserTab[] {
+      return tabs.map((tab) => ({
+        id: tab.id,
+        title: tab.title || 'New Tab',
+        url: tab.url,
+        active: tab.id === activeId,
+      }))
+    },
+  }
+}
+
+function normalizeUrl(input: string): string {
+  const value = input.trim()
+  if (!value || value === 'about:blank') return 'about:blank'
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return value
+  return `https://${value}`
+}
+
+function installVerify(browserSession: Electron.Session, caPem: string): void {
+  const ca = new X509Certificate(caPem)
+  browserSession.setCertificateVerifyProc((request, callback) => {
+    try {
+      callback(verdict(ca, request.hostname, request.certificate))
+    } catch {
+      callback(request.verificationResult === 'OK' ? 0 : -2)
+    }
+  })
+}
+
+function verdict(ca: X509Certificate, hostname: string, certificate: Certificate): number {
+  const leaf = readCertificate(certificate.data)
+  if (!leaf || !signedByUs(ca, leaf, certificate)) return -3
+  if (leaf.ca) return 0
+  return hostnameMatches(leaf, hostname) ? 0 : -2
+}
+
+function hostnameMatches(leaf: X509Certificate, hostname: string): boolean {
+  try {
+    return Boolean(net.isIP(hostname) ? leaf.checkIP(hostname) : leaf.checkHost(hostname))
+  } catch {
+    return false
+  }
+}
+
+function signedByUs(ca: X509Certificate, leaf: X509Certificate, certificate: Certificate): boolean {
+  try {
+    if (leaf.verify(ca.publicKey)) return true
+  } catch {
+    // The leaf is not signed directly by this CA.
+  }
+  const issuer = certificate.issuerCert?.data ? readCertificate(certificate.issuerCert.data) : null
+  if (!issuer) return false
+  try {
+    return issuer.verify(ca.publicKey) && leaf.verify(issuer.publicKey)
+  } catch {
+    return false
+  }
+}
+
+function readCertificate(pem: string): X509Certificate | null {
+  try {
+    return new X509Certificate(pem)
+  } catch {
+    return null
+  }
+}

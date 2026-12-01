@@ -1,0 +1,24 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { AppState, BrowserCommand, BrowserTab, ExchangeDetail, InterceptItem, InterceptSettings, RepeatResult, UiEvent } from '../shared/types.js'
+
+const api = {
+  getState: (): Promise<AppState> => ipcRenderer.invoke('state:get'),
+  getHistory: (): Promise<ExchangeDetail[]> => ipcRenderer.invoke('history:get'),
+  getIntercepts: (): Promise<InterceptItem[]> => ipcRenderer.invoke('intercepts:get'),
+  getTabs: (): Promise<BrowserTab[]> => ipcRenderer.invoke('browser:tabs'),
+  setIntercept: (settings: InterceptSettings): Promise<AppState> => ipcRenderer.invoke('intercept:set', settings),
+  decide: (input: { id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text: string }): Promise<void> =>
+    ipcRenderer.invoke('intercept:decide', input),
+  repeat: (input: { url: string; requestText: string }): Promise<RepeatResult> => ipcRenderer.invoke('repeat', input),
+  openBrowser: (): Promise<void> => ipcRenderer.invoke('browser:open'),
+  browser: (command: BrowserCommand): Promise<void> => ipcRenderer.invoke('browser:command', command),
+  onEvent: (listener: (event: UiEvent) => void): (() => void) => {
+    const wrapped = (_event: unknown, payload: UiEvent) => listener(payload)
+    ipcRenderer.on('ui-event', wrapped)
+    return () => ipcRenderer.removeListener('ui-event', wrapped)
+  },
+}
+
+contextBridge.exposeInMainWorld('webproxy', api)
+
+export type WebProxyApi = typeof api

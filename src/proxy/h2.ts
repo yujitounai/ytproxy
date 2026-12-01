@@ -1,0 +1,437 @@
+import http2, { type ClientHttp2Stream, type IncomingHttpHeaders, type OutgoingHttpHeaders, type ServerHttp2Stream } from 'node:http2'
+import type { TLSSocket } from 'node:tls'
+import type { ExchangeDetail } from '../shared/types.js'
+import {
+  BUFFER_LIMIT,
+  CAPTURE_LIMIT,
+  decodeForDisplay,
+  editorToHttp2Headers,
+  formatMessage,
+  parseEditorMessage,
+  reasonPhrase,
+  type HeaderField,
+} from './http.js'
+import type { ProxyHooks } from './h1.js'
+
+export function serveHttp2(clientSocket: TLSSocket, upstreamSocket: TLSSocket, host: string, port: number, hooks: ProxyHooks): Promise<void> {
+  const origin = `https://${host.includes(':') ? `[${host}]` : host}:${port}`
+  const upstream = http2.connect(origin, {
+    createConnection: () => upstreamSocket,
+    settings: { enablePush: false },
+  })
+  upstream.on('error', () => {})
+  const server = http2.createServer()
+  server.on('error', () => {})
+  server.on('stream', (stream, headers) => {
+    void handleStream(stream, headers, upstream, host, port, hooks).catch((error: unknown) => {
+      if (stream.closed || stream.destroyed) return
+      try {
+        stream.respond({ ':status': 502, 'content-type': 'text/plain; charset=utf-8' })
+        stream.end(error instanceof Error ? error.message : 'proxy error')
+      } catch {
+        stream.destroy()
+      }
+    })
+  })
+  server.emit('connection', clientSocket)
+  // A server TLSSocket keeps secureConnecting set and never emits the client
+  // event secureConnect. Node's HTTP/2 session waits for that event, so the
+  // preface sits unread unless we release it here.
+  const connecting = clientSocket as TLSSocket & { secureConnecting?: boolean }
+  if (connecting.secureConnecting) connecting.emit('secureConnect')
+
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      if (!upstream.closed) upstream.close()
+      server.close()
+      resolve()
+    }
+    clientSocket.on('close', finish)
+    upstreamSocket.on('close', finish)
+  })
+}
+
+async function handleStream(
+  clientStream: ServerHttp2Stream,
+  headers: IncomingHttpHeaders,
+  upstream: ReturnType<typeof http2.connect>,
+  host: string,
+  port: number,
+  hooks: ProxyHooks,
+): Promise<void> {
+  const method = String(headers[':method'] ?? 'GET')
+  const pathValue = String(headers[':path'] ?? '/')
+  const authority = String(headers[':authority'] ?? host)
+  const scheme = headers[':scheme'] === 'http' ? 'http' : 'https'
+  const url = `${scheme}://${authority}${pathValue.startsWith('/') ? pathValue : `/${pathValue}`}`
+  const id = hooks.nextId()
+  const started = Date.now()
+  const declared = Number(headers['content-length'] ?? 0)
+  const interceptRequest = hooks.settings().requests && (!Number.isFinite(declared) || declared <= BUFFER_LIMIT)
+
+  if (interceptRequest) {
+    const body = await readLimited(clientStream, BUFFER_LIMIT)
+    const presented = presentRequest(headers, body, false)
+    emit(hooks, id, method, url, null, null, started, presented.text, '', presented.readOnly, null)
+    const decision = await hooks.hold({
+      id,
+      direction: 'request',
+      method,
+      url,
+      protocol: 'HTTP/2',
+      text: presented.text,
+      readOnly: presented.readOnly,
+    })
+    if (decision.action === 'drop') {
+      clientStream.close(http2.constants.NGHTTP2_CANCEL)
+      return
+    }
+    let outgoingHeaders = sanitizeRequest(headers, host, port)
+    let outgoingBody = body
+    let requestText = presented.text
+    if (!presented.readOnly && decision.text !== undefined && decision.text !== presented.text) {
+      requestText = decision.text
+      outgoingHeaders = editorToHttp2Headers(decision.text, 'request', scheme)
+      outgoingBody = parseEditorMessage(decision.text).body
+    }
+    const req = upstream.request(outgoingHeaders)
+    const response = collectResponse(req, hooks.settings().responses ? BUFFER_LIMIT : Number.POSITIVE_INFINITY)
+    endBody(req, outgoingBody)
+    await deliver(clientStream, req, response, hooks, id, method, url, requestText, started)
+    return
+  }
+
+  const requestCapture: Buffer[] = []
+  let requestTotal = 0
+  const req = upstream.request(sanitizeRequest(headers, host, port))
+  const response = collectResponse(req, hooks.settings().responses ? BUFFER_LIMIT : Number.POSITIVE_INFINITY)
+  clientStream.on('aborted', () => req.close(http2.constants.NGHTTP2_CANCEL))
+  clientStream.on('error', () => req.close(http2.constants.NGHTTP2_CANCEL))
+  clientStream.on('data', (chunk: Buffer) => {
+    requestTotal += chunk.length
+    pushCapture(requestCapture, chunk)
+    const ok = req.write(chunk)
+    if (!ok) clientStream.pause()
+  })
+  req.on('drain', () => clientStream.resume())
+  clientStream.on('end', () => req.end())
+  const initial = presentRequest(headers, Buffer.alloc(0), false)
+  emit(hooks, id, method, url, null, null, started, initial.text, '', initial.readOnly, null)
+  await deliver(clientStream, req, response, hooks, id, method, url, initial.text, started, () =>
+    presentRequest(headers, Buffer.concat(requestCapture), requestTotal > Buffer.concat(requestCapture).length).text,
+  )
+}
+
+async function deliver(
+  clientStream: ServerHttp2Stream,
+  req: ClientHttp2Stream,
+  response: ResponseCollector,
+  hooks: ProxyHooks,
+  id: number,
+  method: string,
+  url: string,
+  requestText: string,
+  started: number,
+  requestTextAfter?: () => string,
+): Promise<void> {
+  const headers = await response.headers()
+  const requestNow = () => requestTextAfter?.() ?? requestText
+  if (hooks.settings().responses) {
+    await response.finished()
+    const body = response.bufferedBody()
+    const presented = presentResponse(headers, body, false)
+    emit(hooks, id, method, url, null, null, started, requestNow(), presented.text, presented.readOnly, null)
+    const decision = await hooks.hold({
+      id,
+      direction: 'response',
+      method,
+      url,
+      protocol: 'HTTP/2',
+      text: presented.text,
+      readOnly: presented.readOnly,
+    })
+    if (decision.action === 'drop') {
+      clientStream.close(http2.constants.NGHTTP2_CANCEL)
+      req.close(http2.constants.NGHTTP2_CANCEL)
+      return
+    }
+    let outgoingHeaders: OutgoingHttpHeaders = sanitizeResponse(headers)
+    let outgoingBody = body
+    let responseText = presented.text
+    if (!presented.readOnly && decision.text !== undefined && decision.text !== presented.text) {
+      responseText = decision.text
+      outgoingHeaders = editorToHttp2Headers(decision.text, 'response', 'https')
+      outgoingBody = parseEditorMessage(decision.text).body
+    }
+    writeResponse(clientStream, outgoingHeaders, outgoingBody, {})
+    emit(hooks, id, method, url, Number(outgoingHeaders[':status'] ?? 0), outgoingBody.length, started, requestNow(), responseText, presented.readOnly, null)
+    return
+  }
+
+  writeResponse(clientStream, sanitizeResponse(headers), null, response, req)
+  await response.finished()
+  if (!clientStream.writableEnded) clientStream.end()
+  const body = response.captured()
+  const presented = presentResponse(headers, body, response.total() > body.length)
+  emit(
+    hooks,
+    id,
+    method,
+    url,
+    Number(headers[':status'] ?? 0),
+    response.total(),
+    started,
+    requestNow(),
+    presented.text,
+    presented.readOnly,
+    null,
+  )
+}
+
+function endBody(stream: { end: (chunk?: Buffer) => void }, body: Buffer): void {
+  if (body.length === 0) stream.end()
+  else stream.end(body)
+}
+
+function writeResponse(
+  clientStream: ServerHttp2Stream,
+  headers: OutgoingHttpHeaders,
+  body: Buffer | null,
+  responseOrTrailers: ResponseCollector | OutgoingHttpHeaders,
+  req?: ClientHttp2Stream,
+): void {
+  if (headers[':status'] === undefined) headers[':status'] = 200
+  else headers[':status'] = Number(headers[':status'])
+  clientStream.respond(headers, { waitForTrailers: true })
+  clientStream.on('wantTrailers', () => {
+    const trailers = Buffer.isBuffer(body) ? (responseOrTrailers as OutgoingHttpHeaders) : sanitizeResponse((responseOrTrailers as ResponseCollector).trailers())
+    try {
+      clientStream.sendTrailers(trailers)
+    } catch {
+      clientStream.close()
+    }
+  })
+  if (body) {
+    endBody(clientStream, body)
+    return
+  }
+  const response = responseOrTrailers as ResponseCollector
+  response.pipe((chunk) => {
+    const ok = clientStream.write(chunk)
+    if (!ok) req?.pause()
+  })
+  clientStream.on('drain', () => req?.resume())
+}
+
+type ResponseCollector = ReturnType<typeof collectResponse>
+
+function collectResponse(req: ClientHttp2Stream, max: number) {
+  let headers: IncomingHttpHeaders | null = null
+  const capturedChunks: Buffer[] = []
+  const buffered: Buffer[] = []
+  let total = 0
+  let trailers: IncomingHttpHeaders = {}
+  let streaming: ((chunk: Buffer) => void) | null = null
+  let ended = false
+  let failed: Error | null = null
+  let headerWait: ((headers: IncomingHttpHeaders) => void) | null = null
+  let headerReject: ((error: Error) => void) | null = null
+  let endWait: (() => void) | null = null
+
+  const fail = (error: Error) => {
+    if (failed) return
+    failed = error
+    headerReject?.(error)
+    headerWait = null
+    headerReject = null
+    endWait?.()
+    endWait = null
+  }
+  req.on('response', (value) => {
+    headers = value
+    headerWait?.(value)
+    headerWait = null
+    headerReject = null
+  })
+  req.on('data', (chunk: Buffer) => {
+    total += chunk.length
+    if (total > max) {
+      fail(new Error('body too large'))
+      req.close(http2.constants.NGHTTP2_CANCEL)
+      return
+    }
+    pushCapture(capturedChunks, chunk)
+    if (streaming) streaming(chunk)
+    else buffered.push(Buffer.from(chunk))
+  })
+  req.on('trailers', (value) => {
+    trailers = value
+  })
+  req.on('end', () => {
+    ended = true
+    endWait?.()
+    endWait = null
+  })
+  req.on('error', (error) => fail(error instanceof Error ? error : new Error('upstream error')))
+
+  return {
+    headers(): Promise<IncomingHttpHeaders> {
+      if (headers) return Promise.resolve(headers)
+      if (failed) return Promise.reject(failed)
+      return new Promise((resolve, reject) => {
+        headerWait = resolve
+        headerReject = reject
+      })
+    },
+    pipe(write: (chunk: Buffer) => void): void {
+      streaming = write
+      for (const chunk of buffered) write(chunk)
+      buffered.length = 0
+    },
+    bufferedBody(): Buffer {
+      return Buffer.concat(buffered)
+    },
+    captured(): Buffer {
+      return Buffer.concat(capturedChunks)
+    },
+    total(): number {
+      return total
+    },
+    trailers(): IncomingHttpHeaders {
+      return trailers
+    },
+    finished(): Promise<void> {
+      if (failed) return Promise.reject(failed)
+      if (ended) return Promise.resolve()
+      return new Promise((resolve, reject) => {
+        endWait = () => (failed ? reject(failed) : resolve())
+      })
+    },
+  }
+}
+
+function emit(
+  hooks: ProxyHooks,
+  id: number,
+  method: string,
+  url: string,
+  status: number | null,
+  length: number | null,
+  started: number,
+  requestText: string,
+  responseText: string,
+  readOnly: boolean,
+  error: string | null,
+): void {
+  const detail: ExchangeDetail = {
+    id,
+    source: 'proxy',
+    method,
+    url,
+    status,
+    length,
+    durationMs: status === null ? null : Date.now() - started,
+    protocol: 'HTTP/2',
+    error,
+    requestText,
+    responseText,
+    readOnly,
+  }
+  hooks.emit(detail)
+}
+
+function presentRequest(headers: IncomingHttpHeaders, body: Buffer, truncated: boolean): { text: string; readOnly: boolean } {
+  const method = String(headers[':method'] ?? 'GET')
+  const pathValue = String(headers[':path'] ?? '/')
+  const fields = fieldsFrom(headers)
+  if (headers[':authority'] && !fields.some((field) => field.name.toLowerCase() === 'host')) {
+    fields.unshift({ name: 'Host', value: String(headers[':authority']) })
+  }
+  const decoded = decodeForDisplay(fields, body, truncated)
+  return formatMessage(`${method} ${pathValue} HTTP/2`, fields, decoded.text, decoded.note)
+}
+
+function presentResponse(headers: IncomingHttpHeaders, body: Buffer, truncated: boolean): { text: string; readOnly: boolean } {
+  const status = Number(headers[':status'] ?? 0)
+  const decoded = decodeForDisplay(fieldsFrom(headers), body, truncated)
+  return formatMessage(`HTTP/2 ${status} ${reasonPhrase(status)}`.trim(), fieldsFrom(headers), decoded.text, decoded.note)
+}
+
+function fieldsFrom(headers: IncomingHttpHeaders): HeaderField[] {
+  const fields: HeaderField[] = []
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.startsWith(':') || value === undefined) continue
+    const values = Array.isArray(value) ? value : [value]
+    for (const item of values) fields.push({ name, value: String(item) })
+  }
+  return fields
+}
+
+function sanitizeRequest(headers: IncomingHttpHeaders, host: string, port: number): OutgoingHttpHeaders {
+  const out: OutgoingHttpHeaders = {}
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) continue
+    const lower = name.toLowerCase()
+    if (['host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection'].includes(lower)) continue
+    out[name] = value
+  }
+  if (!out[':authority']) out[':authority'] = port === 443 ? host : `${host}:${port}`
+  if (!out[':scheme']) out[':scheme'] = 'https'
+  if (!out[':method']) out[':method'] = 'GET'
+  if (!out[':path']) out[':path'] = '/'
+  return out
+}
+
+function sanitizeResponse(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
+  const out: OutgoingHttpHeaders = {}
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined) continue
+    const lower = name.toLowerCase()
+    if (['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection'].includes(lower)) continue
+    out[name] = value
+  }
+  return out
+}
+
+function pushCapture(chunks: Buffer[], chunk: Buffer): void {
+  const stored = chunks.reduce((sum, item) => sum + item.length, 0)
+  if (stored >= CAPTURE_LIMIT) return
+  chunks.push(Buffer.from(chunk.subarray(0, CAPTURE_LIMIT - stored)))
+}
+
+function readLimited(stream: ServerHttp2Stream, max: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    const cleanup = () => {
+      stream.off('data', onData)
+      stream.off('end', onEnd)
+      stream.off('error', onError)
+      stream.off('aborted', onEnd)
+    }
+    const onData = (chunk: Buffer) => {
+      total += chunk.length
+      if (total > max) {
+        cleanup()
+        reject(new Error('body too large'))
+        return
+      }
+      chunks.push(chunk)
+    }
+    const onEnd = () => {
+      cleanup()
+      resolve(Buffer.concat(chunks))
+    }
+    const onError = (error: Error) => {
+      cleanup()
+      reject(error)
+    }
+    stream.on('data', onData)
+    stream.on('end', onEnd)
+    stream.on('error', onError)
+    stream.on('aborted', onEnd)
+  })
+}

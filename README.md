@@ -1,0 +1,71 @@
+# WebProxy
+
+手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。α版では、正確に中継することと、専用ブラウザからその通信を見ることだけを扱います。
+
+待受は `127.0.0.1` だけです。初期ポートは `8080` で、使用中なら `8081` から `8090` まで順に試します。実際のポートはウィンドウ上部に出ます。
+
+## できること
+
+- HTTP/1.1 と HTTP/2 の中継。上流が ALPN で選んだプロトコルだけを、クライアント側にも使います。HTTP/1 と HTTP/2 の変換はしません。
+- HTTP history。メモリ上に新しい順で最大 400 件です。終了すると消えます。
+- Intercept。リクエストとレスポンスを別々に止め、Forward または Drop できます。初期状態はオフです。
+- Repeater。履歴から送るか、自分で書いたリクエストを直接送れます。
+- Open Browser。プロキシ経由の専用 Chromium です。タブ、戻る、進む、再読み込み、URL、DevTools、保存データの消去があります。
+
+専用ブラウザは QUIC を無効にしています。HTTP/3 のサイトは TCP の HTTP/2 に落ちます。HTTP/2 自体は無効にしません。
+
+## まだないもの
+
+スキャナ、Collaborator、プラグイン、クローラ、レポート、Decoder、Comparer、Target、Intruder、WebSocket の履歴、Match and Replace は入っていません。
+
+## 起動
+
+Node.js 25 で動作を確認しています。
+
+```sh
+npm install
+npm run dev
+```
+
+`npm test` で中継のテスト、`npm run typecheck` で型チェックを実行します。
+
+## 証明書
+
+初回起動時に CA を作り、次の場所へ保存します。秘密鍵のモードは `0600` です。
+
+```text
+~/Library/Application Support/WebProxy/ca-cert.pem
+~/Library/Application Support/WebProxy/ca-key.pem
+```
+
+この CA を信頼するのは専用ブラウザのセッションだけです。OS の証明書ストアには入れません。専用ブラウザ以外から HTTPS を見るときは、クライアントに `ca-cert.pem` を渡します。
+
+```sh
+curl -x http://127.0.0.1:8080 \
+  --cacert "$HOME/Library/Application Support/WebProxy/ca-cert.pem" \
+  https://example.com
+```
+
+上流の証明書は検証します。名前が合わない証明書や、この CA が発行していない証明書は専用ブラウザでも拒否します。
+
+## メッセージの扱い
+
+HTTP/1.1 で編集していないリクエストは、受信したバイト列を上流へ渡します。例外は、absolute-form のリクエスト行を origin-form に直すことと、`Proxy-Connection`、`Proxy-Authorization`、`Expect: 100-continue` を除くことです。
+
+編集したメッセージは組み直します。本文の長さに合わせて `Content-Length` を付け、`Content-Encoding` と `Transfer-Encoding` は外します。画面のテキストは復号した表示で、改行は `\n` です。
+
+バイナリや、表示用の上限を超えて切れた本文は編集できません。Forward はそのとき受信したバイト列を送ります。表示用の上限は 512KB、Intercept で溜める上限は 8MB です。それを超えるメッセージは Intercept せずに流します。
+
+HTTP/2 は Node.js の HTTP/2 実装が通す範囲だけを扱います。画面では `GET /path HTTP/2` のような行と `Host` で編集します。
+
+## 構成
+
+| 場所 | 役割 |
+| --- | --- |
+| `src/proxy` | 待受、証明書、HTTP/1.1、HTTP/2。utility process で動きます |
+| `src/main` | ウィンドウ、CA の保存、専用ブラウザ |
+| `src/preload` | 描画プロセスへ渡す限定された API |
+| `src/renderer` | 履歴、Intercept、Repeater、ブラウザの操作部 |
+| `tests` | パーサとプロキシのテスト |
+
+描画プロセスは sandbox され、Node.js を直接は使いません。プロキシのポートに操作 API は出しません。
