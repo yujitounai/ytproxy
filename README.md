@@ -1,4 +1,4 @@
-# WebProxy
+# ytProxy
 
 手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。0.2.0-beta.1 では、中継と専用ブラウザに加え、設定、Repeater、Intruder までを扱います。
 
@@ -30,20 +30,24 @@ npm run dev
 
 `npm test` で中継のテスト、`npm run typecheck` で型チェックを実行します。
 
+`npm run pack` で、この Mac（Apple Silicon）向けの `ytProxy.app` と dmg を `~/ytProxy-release` に作ります。Node.js はアプリに含まれます。メニュー名は ytProxy です。外付けボリューム上で作ると AppleDouble ファイルが署名を壊すため、出力先はホームディレクトリです。
+
+このマシンにある証明書は開発用です。他の Mac へ配るには、Developer ID での署名と公証が別途必要です。
+
 ## 証明書
 
 初回起動時に CA を作り、次の場所へ保存します。秘密鍵のモードは `0600` です。
 
 ```text
-~/Library/Application Support/WebProxy/ca-cert.pem
-~/Library/Application Support/WebProxy/ca-key.pem
+~/Library/Application Support/ytProxy/ca-cert.pem
+~/Library/Application Support/ytProxy/ca-key.pem
 ```
 
 この CA を信頼するのは専用ブラウザのセッションだけです。OS の証明書ストアには入れません。専用ブラウザ以外から HTTPS を見るときは、クライアントに `ca-cert.pem` を渡します。
 
 ```sh
 curl -x http://127.0.0.1:8080 \
-  --cacert "$HOME/Library/Application Support/WebProxy/ca-cert.pem" \
+  --cacert "$HOME/Library/Application Support/ytProxy/ca-cert.pem" \
   https://example.com
 ```
 

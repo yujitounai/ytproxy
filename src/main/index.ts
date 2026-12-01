@@ -12,7 +12,7 @@ import { historySummary, type AppState, type BrowserCommand, type InterceptItem,
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
-app.setName('WebProxy')
+app.setName('ytProxy')
 app.commandLine.appendSwitch('disable-quic')
 
 type ChildMessage =
@@ -194,7 +194,7 @@ function createMainWindow(): void {
     height: 800,
     minWidth: 960,
     minHeight: 640,
-    title: 'WebProxy',
+    title: 'ytProxy',
     backgroundColor: '#161616',
     webPreferences: {
       preload: resolvePreload(),
@@ -222,7 +222,7 @@ function loadRenderer(window: BrowserWindow, view: 'app' | 'browser'): void {
 }
 
 function createSession(): SessionLog {
-  const dir = join(app.getPath('temp'), 'WebProxy')
+  const dir = join(app.getPath('temp'), 'ytProxy')
   mkdirSync(dir, { recursive: true })
   for (const name of readdirSync(dir)) {
     if (!deadSessionFile(name)) continue
@@ -300,7 +300,7 @@ ipcMain.handle('history:save', async () => {
   const parent = BrowserWindow.getFocusedWindow() ?? mainWindow
   const options = {
     title: 'Save proxy log',
-    defaultPath: join(app.getPath('downloads'), `webproxy-log-${stamp}.json`),
+    defaultPath: join(app.getPath('downloads'), `ytproxy-log-${stamp}.json`),
     filters: [
       { name: 'JSON', extensions: ['json'] },
       { name: 'SQLite3', extensions: ['sqlite3'] },

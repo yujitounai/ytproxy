@@ -22,8 +22,8 @@ export function createCertificateAuthority(): CertificateAuthority {
   certificate.validity.notBefore = daysFromNow(-1)
   certificate.validity.notAfter = daysFromNow(3650)
   const subject = [
-    { name: 'commonName', value: 'WebProxy CA' },
-    { name: 'organizationName', value: 'WebProxy' },
+    { name: 'commonName', value: 'ytProxy CA' },
+    { name: 'organizationName', value: 'ytProxy' },
   ]
   certificate.setSubject(subject)
   certificate.setIssuer(subject)
@@ -47,7 +47,7 @@ export function issueHostCertificate(authority: CertificateAuthority, host: stri
   certificate.serialNumber = positiveSerial()
   certificate.validity.notBefore = daysFromNow(-1)
   certificate.validity.notAfter = daysFromNow(397)
-  const commonName = host.length <= 64 ? host : 'webproxy'
+  const commonName = host.length <= 64 ? host : 'ytproxy'
   certificate.setSubject([{ name: 'commonName', value: commonName }])
   certificate.setIssuer(caCertificate.subject.attributes)
   certificate.setExtensions([

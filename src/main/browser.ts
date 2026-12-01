@@ -117,7 +117,7 @@ export function createBrowser(host: BrowserHost) {
       height: 800,
       minWidth: 720,
       minHeight: 480,
-      title: 'WebProxy Browser',
+      title: 'ytProxy Browser',
       backgroundColor: '#161616',
       webPreferences: {
         preload: host.preloadPath,

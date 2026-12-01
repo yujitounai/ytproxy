@@ -119,7 +119,7 @@ function Workbench() {
   return (
     <div className="app">
       <header className="topbar">
-        <strong>WebProxy</strong>
+        <strong>ytProxy</strong>
         <span className="muted">{state.port === null ? '起動中' : formatEndpoint(state.host, state.port)}</span>
         <label>
           <input

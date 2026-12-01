@@ -1,0 +1,18 @@
+appId: com.yujitounai.ytproxy
+productName: ytProxy
+asar: false
+directories:
+  output: release
+files:
+  - package.json
+  - out/**/*
+mac:
+  icon: build/icon.icns
+  category: public.app-category.developer-tools
+  identity: "-"
+  hardenedRuntime: false
+  gatekeeperAssess: false
+  target:
+    - dmg
+    - dir
+artifactName: ${productName}-${version}-${arch}.${ext}
