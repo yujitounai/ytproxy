@@ -1,5 +1,3 @@
-export const HISTORY_LIMIT = 2000
-
 export type ExchangeDetail = {
   id: number
   source: 'proxy' | 'repeater'
@@ -13,6 +11,30 @@ export type ExchangeDetail = {
   requestText: string
   responseText: string
   readOnly: boolean
+}
+
+export type HistorySummary = {
+  id: number
+  source: 'proxy' | 'repeater'
+  method: string
+  url: string
+  status: number | null
+  length: number | null
+  protocol: string
+  error: string | null
+}
+
+export function historySummary(detail: ExchangeDetail): HistorySummary {
+  return {
+    id: detail.id,
+    source: detail.source,
+    method: detail.method,
+    url: detail.url,
+    status: detail.status,
+    length: detail.length,
+    protocol: detail.protocol,
+    error: detail.error,
+  }
 }
 
 export type InterceptItem = {
@@ -59,9 +81,10 @@ export type BrowserTab = {
 
 export type UiEvent =
   | { type: 'state'; state: AppState }
-  | { type: 'exchange'; detail: ExchangeDetail }
+  | { type: 'exchange'; summary: HistorySummary }
   | { type: 'intercept'; item: InterceptItem }
   | { type: 'intercept-sync'; items: InterceptItem[] }
+  | { type: 'history-clear' }
   | { type: 'browser-tabs'; tabs: BrowserTab[] }
 
 export type BrowserCommand =

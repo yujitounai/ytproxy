@@ -53,6 +53,10 @@ button.danger { background: #6b2a2a; border-color: #a34a4a; }
 .table-wrap { overflow: auto; min-height: 0; }
 table { width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { padding: 6px 8px; border-bottom: 1px solid #262626; text-align: left; white-space: nowrap; }
+.history th, .history td { height: 28px; padding: 0 8px; line-height: 28px; }
+.history tr.spacer td { height: auto; padding: 0; border: 0; line-height: 0; }
+.history tr.empty-row { height: auto; }
+.history tr.empty-row td { height: auto; line-height: 1.45; padding: 24px 12px; }
 th { position: sticky; top: 0; background: #1b1b1b; color: #aaa; font-weight: 600; }
 tr.selected { background: #2d2418; }
 .url { max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
@@ -77,9 +81,31 @@ textarea, pre {
 }
 textarea { resize: none; width: 100%; }
 .note { margin: 0 12px; color: #c8b48a; font-size: 12px; }
+.save-note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .url-line { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .url-field { display: flex; flex-direction: column; gap: 4px; margin: 0 12px 8px; font-size: 12px; color: #aaa; }
 .actions { display: flex; gap: 8px; }
+.context-menu {
+  position: fixed;
+  z-index: 30;
+  min-width: 180px;
+  margin: 0;
+  padding: 4px;
+  background: #1b1b1b;
+  border: 1px solid #3a3a3a;
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.context-menu button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 0;
+  background: transparent;
+  border-radius: 4px;
+  padding: 6px 10px;
+}
+.context-menu button:hover:not(:disabled) { background: #2d2418; }
 
 .browser-chrome {
   height: 72px;

@@ -1,10 +1,12 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, ipcMain, utilityProcess, type UtilityProcess } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, utilityProcess, type UtilityProcess } from 'electron'
 import { loadCertificateAuthority } from './ca.js'
+import { writeProxyLog } from './log-file.js'
+import { discardSession, openSessionLog, type SessionLog } from './session-log.js'
 import { createBrowser } from './browser.js'
-import { HISTORY_LIMIT, type AppState, type BrowserCommand, type ExchangeDetail, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent } from '../shared/types.js'
+import { historySummary, type AppState, type BrowserCommand, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -24,7 +26,7 @@ let mainWindow: BrowserWindow | null = null
 let port: number | null = null
 let intercept: InterceptSettings = { requests: false, responses: false }
 let error: string | null = null
-const history: ExchangeDetail[] = []
+let session: SessionLog | null = null
 const intercepts: InterceptItem[] = []
 const repeaters = new Map<number, (result: RepeatResult) => void>()
 const releaseWaiters = new Map<number, (keys: string[]) => void>()
@@ -102,11 +104,13 @@ function onChild(message: ChildMessage): void {
     return
   }
   if (message.type === 'exchange') {
-    const existing = history.findIndex((item) => item.id === message.detail.id)
-    if (existing >= 0) history.splice(existing, 1)
-    history.unshift(message.detail)
-    if (history.length > HISTORY_LIMIT) history.pop()
-    broadcast(message)
+    try {
+      session?.upsert(message.detail)
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : '履歴の保存に失敗しました'
+      publishState()
+    }
+    broadcast({ type: 'exchange', summary: historySummary(message.detail) })
     return
   }
   if (message.type === 'intercept') {
@@ -154,6 +158,29 @@ function loadRenderer(window: BrowserWindow, view: 'app' | 'browser'): void {
   void window.loadFile(join(__dirname, '../renderer/index.html'), { query: { view } })
 }
 
+function createSession(): SessionLog {
+  const dir = join(app.getPath('temp'), 'WebProxy')
+  mkdirSync(dir, { recursive: true })
+  for (const name of readdirSync(dir)) {
+    if (!deadSessionFile(name)) continue
+    rmSync(join(dir, name), { force: true })
+  }
+  return openSessionLog(join(dir, `session-${process.pid}.sqlite3`))
+}
+
+function deadSessionFile(name: string): boolean {
+  const match = /^session-(\d+)\.sqlite3(?:-wal|-shm)?$/.exec(name)
+  if (!match) return false
+  const pid = Number(match[1])
+  if (pid === process.pid) return false
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (cause) {
+    return cause instanceof Error && 'code' in cause && cause.code === 'ESRCH'
+  }
+}
+
 function resolvePreload(): string {
   const js = join(__dirname, '../preload/index.js')
   const mjs = join(__dirname, '../preload/index.mjs')
@@ -161,6 +188,12 @@ function resolvePreload(): string {
 }
 
 app.whenReady().then(() => {
+  try {
+    session = createSession()
+    console.log(`[webproxy] session ${session.filePath}`)
+  } catch (cause) {
+    error = cause instanceof Error ? cause.message : '履歴を開けませんでした'
+  }
   void boot().catch((cause: unknown) => {
     error = cause instanceof Error ? cause.message : '起動に失敗しました'
     publishState()
@@ -179,8 +212,39 @@ app.on('before-quit', () => {
   child?.postMessage({ type: 'close' })
 })
 
+app.on('will-quit', () => {
+  if (!session) return
+  discardSession(session)
+  session = null
+})
+
 ipcMain.handle('state:get', () => state())
-ipcMain.handle('history:get', () => history)
+ipcMain.handle('history:get', () => session?.summaries() ?? [])
+ipcMain.handle('history:item', (_event, id: unknown) => {
+  if (typeof id !== 'number' || !Number.isInteger(id)) return null
+  return session?.get(id) ?? null
+})
+ipcMain.handle('history:clear', () => {
+  session?.clear()
+  broadcast({ type: 'history-clear' })
+})
+ipcMain.handle('history:save', async () => {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const parent = BrowserWindow.getFocusedWindow() ?? mainWindow
+  const options = {
+    title: 'Save proxy log',
+    defaultPath: join(app.getPath('downloads'), `webproxy-log-${stamp}.json`),
+    filters: [
+      { name: 'JSON', extensions: ['json'] },
+      { name: 'SQLite3', extensions: ['sqlite3'] },
+    ],
+  }
+  const chosen = parent ? await dialog.showSaveDialog(parent, options) : await dialog.showSaveDialog(options)
+  if (chosen.canceled || !chosen.filePath) return null
+  if (!session) throw new Error('履歴を保存できません')
+  await writeProxyLog(chosen.filePath, session.entries(), new Date().toISOString())
+  return chosen.filePath
+})
 ipcMain.handle('intercepts:get', () => intercepts)
 ipcMain.handle('intercept:set', (_event, settings: InterceptSettings) => {
   intercept = { requests: Boolean(settings?.requests), responses: Boolean(settings?.responses) }

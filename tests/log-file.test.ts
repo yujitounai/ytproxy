@@ -1,0 +1,103 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { afterEach, describe, expect, it } from 'vitest'
+import { proxyLogFormat, writeProxyLog } from '../src/main/log-file.js'
+import type { ExchangeDetail } from '../src/shared/types.js'
+
+const dirs: string[] = []
+
+afterEach(() => {
+  while (dirs.length) rmSync(dirs.pop()!, { recursive: true, force: true })
+})
+
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'webproxy-log-'))
+  dirs.push(dir)
+  return dir
+}
+
+function sample(): ExchangeDetail {
+  return {
+    id: 7,
+    source: 'proxy',
+    method: 'GET',
+    url: 'https://example.com/a?q=1',
+    status: null,
+    length: null,
+    durationMs: null,
+    protocol: 'HTTP/2',
+    error: null,
+    requestText: 'GET /a?q=1 HTTP/2\nHost: example.com\n\n',
+    responseText: '',
+    readOnly: true,
+  }
+}
+
+describe('proxy log file', () => {
+  it('treats sqlite extensions as sqlite and everything else as json', () => {
+    expect(proxyLogFormat('/tmp/a.json')).toBe('json')
+    expect(proxyLogFormat('/tmp/a.SQLITE3')).toBe('sqlite')
+    expect(proxyLogFormat('/tmp/a.sqlite')).toBe('sqlite')
+    expect(proxyLogFormat('/tmp/a.db')).toBe('sqlite')
+    expect(proxyLogFormat('/tmp/a')).toBe('json')
+  })
+
+  it('writes the in-memory history as JSON', async () => {
+    const file = join(scratch(), 'log.json')
+    const item = sample()
+    await writeProxyLog(file, [item], '2026-12-01T00:00:00.000Z')
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({
+      kind: 'webproxy-log',
+      version: 1,
+      savedAt: '2026-12-01T00:00:00.000Z',
+      items: [item],
+    })
+  })
+
+  it('writes a sqlite3 database that keeps history order and nulls', async () => {
+    const file = join(scratch(), 'log.sqlite3')
+    const older = { ...sample(), id: 3, url: 'https://example.com/older', status: 200, length: 12, durationMs: 40, error: 'x', readOnly: false }
+    await writeProxyLog(file, [sample(), older], '2026-12-01T00:00:00.000Z')
+    const db = new DatabaseSync(file)
+    const meta = db.prepare('SELECT key, value FROM meta ORDER BY key').all() as Array<{ key: string; value: string }>
+    const rows = db.prepare('SELECT position, id, url, status, length, duration_ms, error, read_only, request_text FROM exchanges ORDER BY position').all() as Array<{
+      position: number
+      id: number
+      url: string
+      status: number | null
+      length: number | null
+      duration_ms: number | null
+      error: string | null
+      read_only: number
+      request_text: string
+    }>
+    db.close()
+    expect(meta).toEqual([
+      { key: 'kind', value: 'webproxy-log' },
+      { key: 'saved_at', value: '2026-12-01T00:00:00.000Z' },
+      { key: 'version', value: '1' },
+    ])
+    expect(rows.map((row) => [row.position, row.id, row.url, row.status, row.read_only])).toEqual([
+      [0, 7, 'https://example.com/a?q=1', null, 1],
+      [1, 3, 'https://example.com/older', 200, 0],
+    ])
+    expect(rows[0]?.request_text).toContain('GET /a?q=1 HTTP/2')
+    expect(rows[1]?.length).toBe(12)
+    expect(rows[1]?.duration_ms).toBe(40)
+    expect(rows[1]?.error).toBe('x')
+  })
+
+  it('replaces an existing sqlite file', async () => {
+    const file = join(scratch(), 'log.sqlite3')
+    await writeProxyLog(file, [sample()], '2026-12-01T00:00:00.000Z')
+    await writeProxyLog(file, [], '2026-12-01T01:00:00.000Z')
+    const db = new DatabaseSync(file)
+    const count = db.prepare('SELECT COUNT(*) AS n FROM exchanges').get() as { n: number }
+    const saved = db.prepare("SELECT value FROM meta WHERE key = 'saved_at'").get() as { value: string }
+    db.close()
+    expect(count.n).toBe(0)
+    expect(saved.value).toBe('2026-12-01T01:00:00.000Z')
+  })
+})

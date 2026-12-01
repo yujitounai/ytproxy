@@ -1,9 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AppState, BrowserCommand, BrowserTab, ExchangeDetail, InterceptItem, InterceptSettings, RepeatResult, UiEvent } from '../shared/types.js'
+import type { AppState, BrowserCommand, BrowserTab, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings, RepeatResult, UiEvent } from '../shared/types.js'
 
 const api = {
   getState: (): Promise<AppState> => ipcRenderer.invoke('state:get'),
-  getHistory: (): Promise<ExchangeDetail[]> => ipcRenderer.invoke('history:get'),
+  getHistory: (): Promise<HistorySummary[]> => ipcRenderer.invoke('history:get'),
+  getHistoryItem: (id: number): Promise<ExchangeDetail | null> => ipcRenderer.invoke('history:item', id),
+  clearHistory: (): Promise<void> => ipcRenderer.invoke('history:clear'),
+  saveLog: (): Promise<string | null> => ipcRenderer.invoke('history:save'),
   getIntercepts: (): Promise<InterceptItem[]> => ipcRenderer.invoke('intercepts:get'),
   getTabs: (): Promise<BrowserTab[]> => ipcRenderer.invoke('browser:tabs'),
   setIntercept: (settings: InterceptSettings): Promise<AppState> => ipcRenderer.invoke('intercept:set', settings),

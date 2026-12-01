@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { HISTORY_LIMIT, type AppState, type ExchangeDetail, type InterceptItem, type RepeatResult } from '@shared/types'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, RepeatResult } from '@shared/types'
 import { BrowserChrome } from './BrowserChrome'
 import { ProxyView } from './ProxyView'
 import { RepeaterView } from './RepeaterView'
@@ -13,7 +13,7 @@ export function App() {
 
 function Workbench() {
   const [state, setState] = useState<AppState>({ port: null, interceptRequests: false, interceptResponses: false, error: null })
-  const [history, setHistory] = useState<ExchangeDetail[]>([])
+  const [history, setHistory] = useState<HistorySummary[]>([])
   const [intercepts, setIntercepts] = useState<InterceptItem[]>([])
   const [pane, setPane] = useState<'proxy' | 'repeater'>('proxy')
   const [repeatUrl, setRepeatUrl] = useState('https://example.com/')
@@ -28,8 +28,9 @@ function Workbench() {
     if (!api) return
     const unsub = api.onEvent((event) => {
       if (event.type === 'state') setState(event.state)
+      if (event.type === 'history-clear') setHistory([])
       if (event.type === 'exchange') {
-        setHistory((current) => mergeHistory(current, [event.detail]))
+        setHistory((current) => mergeHistory(current, [event.summary]))
       }
       if (event.type === 'intercept') {
         const key = holdKey(event.item)
@@ -75,6 +76,12 @@ function Workbench() {
     } finally {
       setRepeatPending(false)
     }
+  }
+
+  const loadDetail = useCallback((id: number) => window.webproxy?.getHistoryItem(id) ?? Promise.resolve(null), [])
+
+  function clearHistory() {
+    void window.webproxy?.clearHistory()
   }
 
   function sendToRepeater(detail: ExchangeDetail) {
@@ -130,6 +137,8 @@ function Workbench() {
             draftRef.current = { key: holdKey(item), text }
           }}
           onSendToRepeater={sendToRepeater}
+          onClearHistory={clearHistory}
+          loadDetail={loadDetail}
         />
       ) : (
         <RepeaterView
@@ -150,8 +159,19 @@ function holdKey(item: InterceptItem): string {
   return `${item.id}:${item.direction}`
 }
 
-function mergeHistory(current: ExchangeDetail[], incoming: ExchangeDetail[]): ExchangeDetail[] {
-  const map = new Map<number, ExchangeDetail>()
-  for (const item of [...current, ...incoming]) map.set(item.id, item)
-  return [...map.values()].sort((a, b) => b.id - a.id).slice(0, HISTORY_LIMIT)
+function mergeHistory(current: HistorySummary[], incoming: HistorySummary[]): HistorySummary[] {
+  let next = current
+  for (const item of incoming) {
+    const index = next.findIndex((entry) => entry.id === item.id)
+    if (index >= 0) {
+      if (next === current) next = current.slice()
+      next[index] = item
+      continue
+    }
+    if (next === current) next = current.slice()
+    const insertAt = next.findIndex((entry) => entry.id < item.id)
+    if (insertAt < 0) next.push(item)
+    else next.splice(insertAt, 0, item)
+  }
+  return next
 }
