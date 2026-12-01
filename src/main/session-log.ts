@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs'
+import { chmodSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import type { ExchangeDetail, HistorySummary } from '../shared/types.js'
 
@@ -16,6 +16,7 @@ export type SessionLog = {
 
 export function openSessionLog(filePath: string): SessionLog {
   const db = new DatabaseSync(filePath)
+  chmodSync(filePath, 0o600)
   db.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;

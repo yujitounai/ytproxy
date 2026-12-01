@@ -50,6 +50,7 @@ export type InterceptItem = {
 export type ProxyEvent =
   | { type: 'exchange'; detail: ExchangeDetail }
   | { type: 'intercept'; item: InterceptItem }
+  | { type: 'intercept-cancel'; id: number; direction: 'request' | 'response' }
 
 export type InterceptSettings = {
   requests: boolean

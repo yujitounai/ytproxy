@@ -43,7 +43,8 @@ let rebindWaiter: { resolve: () => void; reject: (error: Error) => void } | null
 const intercepts: InterceptItem[] = []
 const repeaters = new Map<number, (result: RepeatResult) => void>()
 const releaseWaiters = new Map<number, (keys: string[]) => void>()
-const forwarded = new Set<string>()
+const FORWARDED_LIMIT = 4096
+const forwarded = new Map<string, true>()
 let repeatToken = 1
 let releaseToken = 1
 
@@ -142,6 +143,16 @@ async function boot(): Promise<void> {
   })
 }
 
+function rememberForwarded(key: string): void {
+  forwarded.delete(key)
+  forwarded.set(key, true)
+  while (forwarded.size > FORWARDED_LIMIT) {
+    const oldest = forwarded.keys().next().value
+    if (oldest === undefined) break
+    forwarded.delete(oldest)
+  }
+}
+
 function onChild(message: ChildMessage): void {
   if (message.type === 'ready') {
     finishListen(message)
@@ -160,8 +171,16 @@ function onChild(message: ChildMessage): void {
     repeaters.delete(message.token)
     return
   }
+  if (message.type === 'intercept-cancel') {
+    const key = `${message.id}:${message.direction}`
+    const index = intercepts.findIndex((item) => item.id === message.id && item.direction === message.direction)
+    if (index >= 0) intercepts.splice(index, 1)
+    rememberForwarded(key)
+    broadcast({ type: 'intercept-sync', items: [...intercepts] })
+    return
+  }
   if (message.type === 'released') {
-    for (const key of message.keys) forwarded.add(key)
+    for (const key of message.keys) rememberForwarded(key)
     for (let index = intercepts.length - 1; index >= 0; index -= 1) {
       if (forwarded.has(`${intercepts[index].id}:${intercepts[index].direction}`)) intercepts.splice(index, 1)
     }

@@ -7,6 +7,7 @@ export class ByteQueue {
   private buf: Buffer<ArrayBufferLike> = Buffer.alloc(0)
   private ended = false
   private paused = false
+  private failure: Error | null = null
   private waiters: Array<() => void> = []
   private readonly onData = (chunk: Buffer | string) => {
     const next = typeof chunk === 'string' ? Buffer.from(chunk) : chunk
@@ -22,19 +23,28 @@ export class ByteQueue {
     this.ended = true
     this.wake()
   }
+  private readonly onError = (error: Error) => {
+    this.failure = error instanceof Error ? error : new Error('socket error')
+    this.onFinished()
+  }
 
   constructor(private readonly source: Readable) {
     source.on('data', this.onData)
     source.on('end', this.onFinished)
     source.on('close', this.onFinished)
-    source.on('error', this.onFinished)
+    source.on('error', this.onError)
+  }
+
+  unread(chunk: Buffer): void {
+    if (chunk.length === 0) return
+    this.buf = this.buf.length === 0 ? chunk : Buffer.concat([chunk, this.buf])
   }
 
   detach(): Buffer {
     this.source.off('data', this.onData)
     this.source.off('end', this.onFinished)
     this.source.off('close', this.onFinished)
-    this.source.off('error', this.onFinished)
+    this.source.off('error', this.onError)
     if (this.source.listenerCount('error') === 0) this.source.on('error', () => {})
     this.source.pause()
     const rest = this.buf
@@ -78,7 +88,7 @@ export class ByteQueue {
         return head
       }
       if (this.buf.length > max) throw new Error('headers too large')
-      if (this.ended) throw new Error('unexpected EOF')
+      if (this.ended) this.failIfEnded()
       await this.wait()
     }
   }
@@ -94,7 +104,7 @@ export class ByteQueue {
         return line
       }
       if (this.buf.length > max) throw new Error('line too long')
-      if (this.ended) throw new Error('unexpected EOF')
+      if (this.ended) this.failIfEnded()
       await this.wait()
     }
   }
@@ -103,7 +113,7 @@ export class ByteQueue {
     if (size === 0) return Buffer.alloc(0)
     for (;;) {
       if (this.buf.length >= size) return this.consume(size)
-      if (this.ended) throw new Error('unexpected EOF')
+      if (this.ended) this.failIfEnded()
       await this.wait()
     }
   }
@@ -111,8 +121,15 @@ export class ByteQueue {
   async readSome(max: number): Promise<Buffer | null> {
     for (;;) {
       if (this.buf.length > 0) return this.consume(Math.min(max, this.buf.length))
-      if (this.ended) return null
+      if (this.ended) {
+        if (this.failure) throw this.failure
+        return null
+      }
       await this.wait()
     }
+  }
+
+  private failIfEnded(): never {
+    throw this.failure ?? new Error('unexpected EOF')
   }
 }

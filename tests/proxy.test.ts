@@ -176,6 +176,27 @@ describe('proxy', () => {
     expect(result.error).toContain('bad request line')
   })
 
+  it('forwards a response that carries both transfer-encoding and content-length', async () => {
+    const server = net.createServer((socket) => {
+      socket.once('data', () => {
+        socket.end('HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\nConnection: close\r\n\r\n5\r\nhello\r\n0\r\n\r\n')
+      })
+    })
+    await listenServer(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    open.push({ close: () => new Promise((resolve) => server.close(() => resolve())) })
+    const proxy = await listen()
+    const response = await sendRaw(
+      proxy.port,
+      `GET http://127.0.0.1:${address.port}/ HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\n\r\n`,
+    )
+    expect(response.startsWith('HTTP/1.1 200')).toBe(true)
+    expect(response).toContain('Transfer-Encoding: chunked')
+    expect(response).toContain('Content-Length: 3')
+    expect(response).toContain('hello')
+  })
+
   it('keeps ids increasing when the listener is recreated', async () => {
     const first = await startProxy({ port: 0, ca })
     first.setIntercept({ requests: false, responses: false })

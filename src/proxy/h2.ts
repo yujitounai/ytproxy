@@ -73,20 +73,49 @@ async function handleStream(
   const interceptRequest = hooks.settings().requests && (!Number.isFinite(declared) || declared <= BUFFER_LIMIT)
 
   if (interceptRequest) {
-    const body = await readLimited(clientStream, BUFFER_LIMIT)
+    const limited = await readLimited(clientStream, BUFFER_LIMIT)
+    if (limited.overflow) {
+      const presented = presentRequest(headers, limited.body, true)
+      emit(hooks, id, method, url, null, null, started, presented.text, '', true, null)
+      const req = upstream.request(sanitizeRequest(headers, host, port))
+      const response = collectResponse(req, hooks.settings().responses ? BUFFER_LIMIT : Number.POSITIVE_INFINITY)
+      const write = (chunk: Buffer) => {
+        if (!req.write(chunk)) clientStream.pause()
+      }
+      clientStream.on('aborted', () => req.close(http2.constants.NGHTTP2_CANCEL))
+      clientStream.on('error', () => req.close(http2.constants.NGHTTP2_CANCEL))
+      let sent = false
+      const finish = () => {
+        if (sent) return
+        sent = true
+        req.end()
+      }
+      clientStream.on('data', (chunk: Buffer) => write(chunk))
+      req.on('drain', () => clientStream.resume())
+      clientStream.on('end', finish)
+      const accepted = req.write(limited.body)
+      if (clientStream.readableEnded || clientStream.closed) finish()
+      else if (accepted) clientStream.resume()
+      await deliver(clientStream, req, response, hooks, id, method, url, presented.text, started)
+      return
+    }
+    const body = limited.body
     const presented = presentRequest(headers, body, false)
     emit(hooks, id, method, url, null, null, started, presented.text, '', presented.readOnly, null)
-    const decision = await hooks.hold({
-      id,
-      direction: 'request',
-      method,
-      url,
-      protocol: 'HTTP/2',
-      text: presented.text,
-      readOnly: presented.readOnly,
-    })
+    const decision = await hooks.hold(
+      {
+        id,
+        direction: 'request',
+        method,
+        url,
+        protocol: 'HTTP/2',
+        text: presented.text,
+        readOnly: presented.readOnly,
+      },
+      clientStream,
+    )
     if (decision.action === 'drop') {
-      clientStream.close(http2.constants.NGHTTP2_CANCEL)
+      if (!clientStream.closed) clientStream.close(http2.constants.NGHTTP2_CANCEL)
       return
     }
     let outgoingHeaders = sanitizeRequest(headers, host, port)
@@ -141,20 +170,31 @@ async function deliver(
   const requestNow = () => requestTextAfter?.() ?? requestText
   if (hooks.settings().responses) {
     await response.finished()
+    if (response.overflow()) {
+      writeResponse(clientStream, sanitizeResponse(headers), null, response, req)
+      await response.streamEnded()
+      if (!clientStream.writableEnded) clientStream.end()
+      const presented = presentResponse(headers, response.captured(), true)
+      emit(hooks, id, method, url, Number(headers[':status'] ?? 0), response.total(), started, requestNow(), presented.text, true, null)
+      return
+    }
     const body = response.bufferedBody()
     const presented = presentResponse(headers, body, false)
     emit(hooks, id, method, url, null, null, started, requestNow(), presented.text, presented.readOnly, null)
-    const decision = await hooks.hold({
-      id,
-      direction: 'response',
-      method,
-      url,
-      protocol: 'HTTP/2',
-      text: presented.text,
-      readOnly: presented.readOnly,
-    })
+    const decision = await hooks.hold(
+      {
+        id,
+        direction: 'response',
+        method,
+        url,
+        protocol: 'HTTP/2',
+        text: presented.text,
+        readOnly: presented.readOnly,
+      },
+      clientStream,
+    )
     if (decision.action === 'drop') {
-      clientStream.close(http2.constants.NGHTTP2_CANCEL)
+      if (!clientStream.closed) clientStream.close(http2.constants.NGHTTP2_CANCEL)
       req.close(http2.constants.NGHTTP2_CANCEL)
       return
     }
@@ -236,10 +276,12 @@ function collectResponse(req: ClientHttp2Stream, max: number) {
   let trailers: IncomingHttpHeaders = {}
   let streaming: ((chunk: Buffer) => void) | null = null
   let ended = false
+  let overflow = false
   let failed: Error | null = null
   let headerWait: ((headers: IncomingHttpHeaders) => void) | null = null
   let headerReject: ((error: Error) => void) | null = null
   let endWait: (() => void) | null = null
+  let streamWait: (() => void) | null = null
 
   const fail = (error: Error) => {
     if (failed) return
@@ -249,6 +291,8 @@ function collectResponse(req: ClientHttp2Stream, max: number) {
     headerReject = null
     endWait?.()
     endWait = null
+    streamWait?.()
+    streamWait = null
   }
   req.on('response', (value) => {
     headers = value
@@ -258,10 +302,11 @@ function collectResponse(req: ClientHttp2Stream, max: number) {
   })
   req.on('data', (chunk: Buffer) => {
     total += chunk.length
-    if (total > max) {
-      fail(new Error('body too large'))
-      req.close(http2.constants.NGHTTP2_CANCEL)
-      return
+    if (!overflow && total > max) {
+      // 上限を超えた応答はキャンセルせず、傍受を諦めて残りを流す。
+      overflow = true
+      endWait?.()
+      endWait = null
     }
     pushCapture(capturedChunks, chunk)
     if (streaming) streaming(chunk)
@@ -274,6 +319,8 @@ function collectResponse(req: ClientHttp2Stream, max: number) {
     ended = true
     endWait?.()
     endWait = null
+    streamWait?.()
+    streamWait = null
   })
   req.on('error', (error) => fail(error instanceof Error ? error : new Error('upstream error')))
 
@@ -305,10 +352,20 @@ function collectResponse(req: ClientHttp2Stream, max: number) {
     },
     finished(): Promise<void> {
       if (failed) return Promise.reject(failed)
-      if (ended) return Promise.resolve()
+      if (ended || overflow) return Promise.resolve()
       return new Promise((resolve, reject) => {
         endWait = () => (failed ? reject(failed) : resolve())
       })
+    },
+    streamEnded(): Promise<void> {
+      if (failed) return Promise.reject(failed)
+      if (ended) return Promise.resolve()
+      return new Promise((resolve, reject) => {
+        streamWait = () => (failed ? reject(failed) : resolve())
+      })
+    },
+    overflow(): boolean {
+      return overflow
     },
   }
 }
@@ -402,7 +459,7 @@ function pushCapture(chunks: Buffer[], chunk: Buffer): void {
   chunks.push(Buffer.from(chunk.subarray(0, CAPTURE_LIMIT - stored)))
 }
 
-function readLimited(stream: ServerHttp2Stream, max: number): Promise<Buffer> {
+function readLimited(stream: ServerHttp2Stream, max: number): Promise<{ body: Buffer; overflow: boolean }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let total = 0
@@ -415,15 +472,17 @@ function readLimited(stream: ServerHttp2Stream, max: number): Promise<Buffer> {
     const onData = (chunk: Buffer) => {
       total += chunk.length
       if (total > max) {
+        stream.pause()
+        chunks.push(chunk)
         cleanup()
-        reject(new Error('body too large'))
+        resolve({ body: Buffer.concat(chunks), overflow: true })
         return
       }
       chunks.push(chunk)
     }
     const onEnd = () => {
       cleanup()
-      resolve(Buffer.concat(chunks))
+      resolve({ body: Buffer.concat(chunks), overflow: false })
     }
     // クライアントが途中で中断した本文は完全な本文として転送しない。
     const onAbort = () => {

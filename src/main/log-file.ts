@@ -1,4 +1,4 @@
-import { createWriteStream, type WriteStream } from 'node:fs'
+import { chmodSync, createWriteStream, type WriteStream } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { extname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -29,6 +29,7 @@ async function writeSqliteLog(filePath: string, items: Iterable<ExchangeDetail>,
   await rm(filePath, { force: true })
   const { DatabaseSync } = await import('node:sqlite')
   const db: DatabaseSync = new DatabaseSync(filePath)
+  chmodSync(filePath, 0o600)
   try {
     db.exec(`
       CREATE TABLE meta (
@@ -92,6 +93,14 @@ async function writeSqliteLog(filePath: string, items: Iterable<ExchangeDetail>,
     db.close()
     await rm(filePath, { force: true })
     throw error
+  }
+  chmodSync(filePath, 0o600)
+  for (const suffix of ['-wal', '-shm']) {
+    try {
+      chmodSync(`${filePath}${suffix}`, 0o600)
+    } catch {
+      // WAL を使っていないファイルでは存在しない。
+    }
   }
   db.close()
 }

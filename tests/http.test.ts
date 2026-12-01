@@ -64,5 +64,28 @@ describe('HTTP messages', () => {
     expect(() => parseHead(Buffer.from('POST / HTTP/1.1\r\nTransfer-Encoding : chunked'))).toThrow()
     expect(requestBodyMode([{ name: 'Content-Length', value: '3' }, { name: 'Content-Length', value: '3' }])).toEqual({ type: 'length', length: 3 })
     expect(responseBodyMode([{ name: 'Transfer-Encoding', value: 'gzip, chunked' }], 'GET', 200)).toEqual({ type: 'chunked' })
+    expect(responseBodyMode([{ name: 'Transfer-Encoding', value: 'chunked' }, { name: 'Content-Length', value: '3' }], 'GET', 200)).toEqual({ type: 'chunked' })
+    expect(() => requestBodyMode([{ name: 'Transfer-Encoding', value: 'chunked, gzip' }])).toThrow(/ambiguous/)
+    expect(() => requestBodyMode([{ name: 'Transfer-Encoding', value: ' ' }])).toThrow(/unsupported/)
+  })
+
+  it('leaves the rest of an oversized chunked body readable', async () => {
+    const stream = new PassThrough()
+    const queue = new ByteQueue(stream)
+    stream.end(Buffer.from('3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n'))
+    const first = await readBody(queue, { type: 'chunked' }, null, 100, 4)
+    expect(first.overflow).toBe(true)
+    expect(first.decoded.toString()).toBe('abc')
+    const rest = await readBody(queue, { type: 'chunked' }, null, 100, 100)
+    expect(rest.overflow).toBe(false)
+    expect(rest.decoded.toString()).toBe('def')
+  })
+
+  it('reports a socket error instead of a clean end', async () => {
+    const stream = new PassThrough()
+    const queue = new ByteQueue(stream)
+    const pending = queue.readHeaderBlock()
+    stream.destroy(new Error('response timeout'))
+    await expect(pending).rejects.toThrow('response timeout')
   })
 })

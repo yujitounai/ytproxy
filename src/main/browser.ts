@@ -55,7 +55,8 @@ export function createBrowser(host: BrowserHost) {
     const endpoint = host.getProxyEndpoint()
     if (!endpoint) throw new Error('プロキシがまだ待受を始めていません')
     const browserSession = session.fromPartition(PARTITION)
-    await browserSession.setProxy({ proxyRules: endpoint })
+    // <-loopback> は Chromium が localhost をプロキシから外す既定を打ち消す。
+    await browserSession.setProxy({ proxyRules: endpoint, proxyBypassRules: '<-loopback>' })
     if (!verified) {
       // 診断用ブラウザで開くサイトに、カメラ・マイク・位置情報などを自動で許可しない。
       browserSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false))
@@ -77,6 +78,9 @@ export function createBrowser(host: BrowserHost) {
       return { action: 'deny' }
     })
     contents.on('will-navigate', (event, url) => {
+      if (!isAllowedUrl(url)) event.preventDefault()
+    })
+    contents.on('will-redirect', (event, url) => {
       if (!isAllowedUrl(url)) event.preventDefault()
     })
     const refresh = () => {
@@ -240,7 +244,9 @@ function verdict(ca: X509Certificate, hostname: string, certificate: Certificate
   if (!leaf || !signedByUs(ca, leaf, certificate)) return -3
   if (leaf.ca) return -3
   const now = Date.now()
-  if (now < Date.parse(leaf.validFrom) || now > Date.parse(leaf.validTo)) return -3
+  const from = Date.parse(leaf.validFrom)
+  const to = Date.parse(leaf.validTo)
+  if (!Number.isFinite(from) || !Number.isFinite(to) || now < from || now > to) return -3
   return hostnameMatches(leaf, hostname) ? 0 : -2
 }
 

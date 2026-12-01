@@ -24,11 +24,18 @@ import {
   type HeaderField,
 } from './http.js'
 
+export type CloseWatch = {
+  destroyed?: boolean
+  closed?: boolean
+  on(event: 'close', listener: () => void): unknown
+  off(event: 'close', listener: () => void): unknown
+}
+
 export type ProxyHooks = {
   settings: () => InterceptSettings
   nextId: () => number
   emit: (detail: ExchangeDetail) => void
-  hold: (item: InterceptItem) => Promise<{ action: 'forward' | 'drop'; text?: string }>
+  hold: (item: InterceptItem, watch?: CloseWatch) => Promise<{ action: 'forward' | 'drop'; text?: string }>
 }
 
 type Upstream = {
@@ -182,24 +189,38 @@ async function handleRequest(input: {
 
   if (interceptRequest) {
     const body = await readBody(input.clientQueue, mode, null, CAPTURE_LIMIT, BUFFER_LIMIT)
-    const formatted = present(requestLine, target.path, parsed.headers, body.decoded, body.truncated)
+    const formatted = present(requestLine, target.path, parsed.headers, body.decoded, body.truncated || body.overflow)
     requestText = formatted.text
-    requestReadOnly = formatted.readOnly
+    requestReadOnly = formatted.readOnly || body.overflow
     emitBase({})
-    const decision = await input.hooks.hold({
-      id,
-      direction: 'request',
-      method: requestLine.method,
-      url: target.url,
-      protocol: protocolLabel(requestLine.version),
-      text: requestText,
-      readOnly: requestReadOnly,
-    })
+    const upstream = await input.ensureUpstream(target.host, target.port)
+    if (body.overflow) {
+      // 8MB を超える本文は止めずに、読んだ分から先をそのまま上流へ流す。
+      const flow = bindBackpressure(upstream.socket, input.client)
+      try {
+        flow.write(Buffer.concat([headToSend, body.raw ?? Buffer.alloc(0)]))
+        await readBody(input.clientQueue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
+      } finally {
+        flow.stop()
+      }
+      return finishResponse(input, upstream, requestLine.method, parsed.headers, requestLine.version, id, target.url, requestText, started)
+    }
+    const decision = await input.hooks.hold(
+      {
+        id,
+        direction: 'request',
+        method: requestLine.method,
+        url: target.url,
+        protocol: protocolLabel(requestLine.version),
+        text: requestText,
+        readOnly: requestReadOnly,
+      },
+      input.client,
+    )
     if (decision.action === 'drop') {
       input.client.destroy()
       return 'close'
     }
-    const upstream = await input.ensureUpstream(target.host, target.port)
     const bytes =
       requestReadOnly || decision.text === undefined || decision.text === requestText
         ? Buffer.concat([headToSend, body.raw ?? Buffer.alloc(0)])
@@ -210,14 +231,14 @@ async function handleRequest(input: {
   }
 
   const upstream = await input.ensureUpstream(target.host, target.port)
-  upstream.socket.write(headToSend)
-  const body = await readBody(
-    input.clientQueue,
-    mode,
-    (chunk) => upstream.socket.write(chunk),
-    CAPTURE_LIMIT,
-    Number.POSITIVE_INFINITY,
-  )
+  const flow = bindBackpressure(upstream.socket, input.client)
+  let body: Awaited<ReturnType<typeof readBody>>
+  try {
+    flow.write(headToSend)
+    body = await readBody(input.clientQueue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
+  } finally {
+    flow.stop()
+  }
   const formatted = present(requestLine, target.path, parsed.headers, body.decoded, body.truncated)
   requestText = formatted.text
   requestReadOnly = formatted.readOnly
@@ -256,23 +277,46 @@ async function finishResponse(
     }
     const intercept = input.hooks.settings().responses && !isLarge(mode)
     if (!intercept) {
-      input.client.write(Buffer.concat([head, Buffer.from('\r\n\r\n')]))
-      const body = await readBody(upstream.queue, mode, (chunk) => input.client.write(chunk), CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
+      const flow = bindBackpressure(input.client, upstream.socket)
+      let body: Awaited<ReturnType<typeof readBody>>
+      try {
+        flow.write(Buffer.concat([head, Buffer.from('\r\n\r\n')]))
+        body = await readBody(upstream.queue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
+      } finally {
+        flow.stop()
+      }
       const formatted = presentStatus(status, parsed.headers, body.decoded, body.truncated)
       input.hooks.emit(done(id, url, method, requestText, formatted.text, status.status, body.total, started, protocolLabel(requestVersion), formatted.readOnly, null))
       return closeDecision(requestHeaders, requestVersion, parsed.headers, status.version)
     }
     const body = await readBody(upstream.queue, mode, null, CAPTURE_LIMIT, BUFFER_LIMIT)
+    if (body.overflow) {
+      const formatted = presentStatus(status, parsed.headers, body.decoded, true)
+      const flow = bindBackpressure(input.client, upstream.socket)
+      let restTotal = 0
+      try {
+        flow.write(Buffer.concat([head, Buffer.from('\r\n\r\n'), body.raw ?? Buffer.alloc(0)]))
+        const rest = await readBody(upstream.queue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
+        restTotal = rest.total
+      } finally {
+        flow.stop()
+      }
+      input.hooks.emit(done(id, url, method, requestText, formatted.text, status.status, body.total + restTotal, started, protocolLabel(requestVersion), true, null))
+      return closeDecision(requestHeaders, requestVersion, parsed.headers, status.version)
+    }
     const formatted = presentStatus(status, parsed.headers, body.decoded, body.truncated)
-    const decision = await input.hooks.hold({
-      id,
-      direction: 'response',
-      method,
-      url,
-      protocol: protocolLabel(requestVersion),
-      text: formatted.text,
-      readOnly: formatted.readOnly,
-    })
+    const decision = await input.hooks.hold(
+      {
+        id,
+        direction: 'response',
+        method,
+        url,
+        protocol: protocolLabel(requestVersion),
+        text: formatted.text,
+        readOnly: formatted.readOnly,
+      },
+      input.client,
+    )
     if (decision.action === 'drop') {
       input.client.destroy()
       upstream.socket.destroy()
@@ -380,9 +424,41 @@ function tunnel(client: Socket, upstream: Socket, clientQueue: ByteQueue, upstre
   upstream.on('close', () => client.destroy())
 }
 
+function bindBackpressure(destination: Socket, source: Socket): { write: (chunk: Buffer) => void; stop: () => void } {
+  let paused = false
+  const onDrain = () => {
+    paused = false
+    if (!source.destroyed) source.resume()
+  }
+  destination.on('drain', onDrain)
+  const stop = () => {
+    destination.off('drain', onDrain)
+    if (paused && !source.destroyed) source.resume()
+    paused = false
+  }
+  return {
+    write(chunk) {
+      if (!destination.write(chunk)) {
+        paused = true
+        source.pause()
+      }
+    },
+    stop,
+  }
+}
+
 function isQuiet(error: unknown): boolean {
   if (!(error instanceof Error)) return false
-  return error.message === 'unexpected EOF' || error.message === 'line too long' || error.message === 'aborted'
+  const message = error.message
+  return (
+    message === 'unexpected EOF' ||
+    message === 'line too long' ||
+    message === 'aborted' ||
+    message === 'socket hang up' ||
+    message.includes('ECONNRESET') ||
+    message.includes('EPIPE') ||
+    message.includes('ECONNABORTED')
+  )
 }
 
 export function requestMethod(headersOrText: string): string {

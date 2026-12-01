@@ -66,12 +66,27 @@ export async function startProxy(options: {
     settings: () => intercept,
     nextId: () => next++,
     emit: (detail) => emit({ type: 'exchange', detail }),
-    hold: (item) => {
+    hold: (item, watch) => {
       const armed = item.direction === 'request' ? intercept.requests : intercept.responses
       if (!armed) return Promise.resolve({ action: 'forward' as const })
+      if (watch?.destroyed || watch?.closed) return Promise.resolve({ action: 'drop' as const })
       emit({ type: 'intercept', item })
+      const key = `${item.id}:${item.direction}`
       return new Promise((resolve) => {
-        holders.set(`${item.id}:${item.direction}`, resolve)
+        let settled = false
+        const finish = (decision: { action: 'forward' | 'drop'; text?: string }) => {
+          if (settled) return
+          settled = true
+          watch?.off('close', onClose)
+          holders.delete(key)
+          resolve(decision)
+        }
+        const onClose = () => {
+          finish({ action: 'drop' })
+          emit({ type: 'intercept-cancel', id: item.id, direction: item.direction })
+        }
+        watch?.on('close', onClose)
+        holders.set(key, finish)
       })
     },
   })
@@ -117,9 +132,10 @@ export async function startProxy(options: {
     let method = ''
     try {
       method = splitRequestLine(parseHead(head).startLine).method.toUpperCase()
-    } catch {
+    } catch (error) {
       queue.detach()
-      socket.end(writeSimpleResponse(400, 'Bad Request', 'bad request line'))
+      const message = error instanceof Error ? error.message : 'bad request'
+      socket.end(writeSimpleResponse(400, 'Bad Request', message))
       return
     }
     if (method === 'CONNECT') {

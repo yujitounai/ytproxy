@@ -14,6 +14,8 @@ export type BodyResult = {
   total: number
   truncated: boolean
   raw: Buffer | null
+  /** 上限を超えたので、残りはキューに残している。 */
+  overflow: boolean
 }
 
 export const CAPTURE_LIMIT = 512 * 1024
@@ -131,7 +133,7 @@ function isChunked(headers: HeaderField[]): boolean {
   const tokens = values.flatMap((value) => value.split(',')).map((token) => token.trim().toLowerCase()).filter(Boolean)
   const index = tokens.indexOf('chunked')
   if (index === -1) {
-    if (tokens.every((token) => token === 'identity')) return false
+    if (tokens.length > 0 && tokens.every((token) => token === 'identity')) return false
     throw new Error('unsupported transfer-encoding')
   }
   if (index !== tokens.length - 1 || tokens.lastIndexOf('chunked') !== index) throw new Error('ambiguous transfer-encoding')
@@ -162,6 +164,7 @@ export function responseBodyMode(headers: HeaderField[], method: string, status:
   if (method.toUpperCase() === 'HEAD' || status === 204 || status === 304 || (status >= 100 && status < 200)) {
     return { type: 'empty' }
   }
+  // 検査では曖昧な応答自体を見たいので、併存していても Transfer-Encoding を優先して残す。
   if (isChunked(headers)) return { type: 'chunked' }
   const length = declaredLength(headers)
   if (length !== null) return { type: 'length', length }
@@ -212,7 +215,7 @@ export async function readBody(
   captureLimit: number,
   hardLimit: number,
 ): Promise<BodyResult> {
-  if (mode.type === 'empty') return { decoded: Buffer.alloc(0), total: 0, truncated: false, raw: onRaw ? null : Buffer.alloc(0) }
+  if (mode.type === 'empty') return { decoded: Buffer.alloc(0), total: 0, truncated: false, raw: onRaw ? null : Buffer.alloc(0), overflow: false }
   if (mode.type === 'length') return readLength(queue, mode.length, onRaw, captureLimit, hardLimit)
   if (mode.type === 'chunked') return readChunked(queue, onRaw, captureLimit, hardLimit)
   return readUntilClose(queue, onRaw, captureLimit, hardLimit)
@@ -246,6 +249,7 @@ async function readLength(
     total: length,
     truncated: length > stored,
     raw: onRaw ? null : Buffer.concat(rawChunks),
+    overflow: false,
   }
 }
 
@@ -263,11 +267,22 @@ async function readChunked(
     onRaw?.(chunk)
     if (!onRaw) rawChunks.push(chunk)
   }
+  const finish = (overflow: boolean): BodyResult => ({
+    decoded: Buffer.concat(captured),
+    total,
+    truncated: overflow || total > stored,
+    raw: onRaw ? null : Buffer.concat(rawChunks),
+    overflow,
+  })
   for (;;) {
     const line = await queue.readLine()
-    emit(Buffer.concat([line, Buffer.from('\r\n')]))
     const size = Number.parseInt(line.toString('latin1').split(';')[0]?.trim() || '', 16)
     if (!Number.isFinite(size) || size < 0) throw new Error('bad chunk size')
+    if (size !== 0 && total + size > hardLimit) {
+      queue.unread(Buffer.concat([line, Buffer.from('\r\n')]))
+      return finish(true)
+    }
+    emit(Buffer.concat([line, Buffer.from('\r\n')]))
     if (size === 0) {
       for (;;) {
         const trailer = await queue.readLine()
@@ -276,7 +291,6 @@ async function readChunked(
       }
       break
     }
-    if (total + size > hardLimit) throw new Error('body too large')
     const data = await queue.readExact(size)
     const crlf = await queue.readExact(2)
     emit(data)
@@ -288,12 +302,7 @@ async function readChunked(
       stored += slice.length
     }
   }
-  return {
-    decoded: Buffer.concat(captured),
-    total,
-    truncated: total > stored,
-    raw: onRaw ? null : Buffer.concat(rawChunks),
-  }
+  return finish(false)
 }
 
 async function readUntilClose(
@@ -309,7 +318,16 @@ async function readUntilClose(
   for (;;) {
     const chunk = await queue.readSome(64 * 1024)
     if (!chunk) break
-    if (total + chunk.length > hardLimit) throw new Error('body too large')
+    if (total + chunk.length > hardLimit) {
+      queue.unread(chunk)
+      return {
+        decoded: Buffer.concat(captured),
+        total,
+        truncated: true,
+        raw: onRaw ? null : Buffer.concat(rawChunks),
+        overflow: true,
+      }
+    }
     onRaw?.(chunk)
     if (!onRaw) rawChunks.push(chunk)
     total += chunk.length
@@ -324,6 +342,7 @@ async function readUntilClose(
     total,
     truncated: total > stored,
     raw: onRaw ? null : Buffer.concat(rawChunks),
+    overflow: false,
   }
 }
 
