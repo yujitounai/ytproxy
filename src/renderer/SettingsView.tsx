@@ -1,31 +1,79 @@
-import { useState } from 'react'
-import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings } from '@shared/settings'
+import { useEffect, useRef, useState } from 'react'
+import type { MatchReplaceRule } from '@shared/match-replace'
+import type { ScopeRule } from '@shared/scope'
+import { normalizeRules } from '@shared/match-replace'
+import { normalizeScope, scopeToStore } from '@shared/scope'
+import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, type ProxySettings } from '@shared/settings'
 import type { AppState, InterceptSettings } from '@shared/types'
 
 export function SettingsView(props: {
   state: AppState
-  onApply: (settings: {
-    host: string
-    port: string
-    verifyUpstream: boolean
-    interceptRequests: boolean
-    interceptResponses: boolean
-  }) => Promise<void>
+  onApply: (settings: ProxySettings, options?: { toolsOnly?: boolean }) => Promise<void>
   onIntercept: (settings: InterceptSettings) => void
 }) {
   const [host, setHost] = useState(props.state.host)
   const [port, setPort] = useState(String(props.state.preferredPort))
   const [verifyUpstream, setVerifyUpstream] = useState(props.state.verifyUpstream)
+  const [scopeEnabled, setScopeEnabled] = useState(props.state.scope?.enabled ?? false)
+  const [scopeRules, setScopeRules] = useState<ScopeRule[]>(props.state.scope?.rules ?? [])
+  const [rules, setRules] = useState<MatchReplaceRule[]>(props.state.rules ?? [])
   const [applying, setApplying] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const [toolsNote, setToolsNote] = useState<string | null>(null)
+  // 最後に保存した(または読み込んだ)Scope と置換ルール。同じ内容なら保存しない。
+  const toolsKey = (enabled: boolean, scopeList: ScopeRule[], ruleList: MatchReplaceRule[]) => JSON.stringify({ enabled, scopeList, ruleList })
+  const savedTools = useRef(toolsKey(props.state.scope?.enabled ?? false, props.state.scope?.rules ?? [], props.state.rules ?? []))
+  const propsRef = useRef(props)
+  propsRef.current = props
   const preview = normalizeSettings({
     host,
     port,
     verifyUpstream,
     interceptRequests: props.state.interceptRequests,
     interceptResponses: props.state.interceptResponses,
+    scope: { enabled: scopeEnabled, rules: scopeRules },
+    rules: rules.filter((rule) => rule.match.trim() !== ''),
   })
   const exposed = preview.ok && !isLoopbackAddress(preview.settings.host)
+
+  useEffect(() => {
+    const key = toolsKey(scopeEnabled, scopeRules, rules)
+    if (key === savedTools.current) return
+    const scope = normalizeScope({ enabled: scopeEnabled, rules: scopeRules })
+    const readyRules = rules.filter((rule) => rule.match.trim() !== '')
+    const parsedRules = normalizeRules(readyRules)
+    if (!scope.ok) {
+      setToolsNote(scope.error)
+      return
+    }
+    if (!parsedRules.ok) {
+      setToolsNote(parsedRules.error)
+      return
+    }
+    const handle = setTimeout(() => {
+      // toolsOnly なので、待受アドレスや Intercept は送っても main が捨てる。
+      const live = propsRef.current
+      void live
+        .onApply(
+          {
+            host: live.state.host,
+            port: live.state.preferredPort,
+            verifyUpstream: live.state.verifyUpstream,
+            interceptRequests: live.state.interceptRequests,
+            interceptResponses: live.state.interceptResponses,
+            scope: scopeToStore(scope.scope),
+            rules: parsedRules.rules,
+          },
+          { toolsOnly: true },
+        )
+        .then(() => {
+          savedTools.current = key
+          setToolsNote('保存しました')
+        })
+        .catch((error: unknown) => setToolsNote(error instanceof Error ? error.message : '保存できませんでした'))
+    }, 300)
+    return () => clearTimeout(handle)
+  }, [scopeEnabled, scopeRules, rules])
 
   async function apply() {
     setApplying(true)
@@ -33,11 +81,14 @@ export function SettingsView(props: {
     try {
       await props.onApply({
         host,
-        port,
+        port: Number(port),
         verifyUpstream,
         interceptRequests: props.state.interceptRequests,
         interceptResponses: props.state.interceptResponses,
+        scope: scopeToStore({ enabled: scopeEnabled, rules: scopeRules }),
+        rules: rules.filter((rule) => rule.match.trim() !== ''),
       })
+      savedTools.current = toolsKey(scopeEnabled, scopeRules, rules)
       setMessage('適用しました')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '設定を適用できませんでした')
@@ -50,16 +101,14 @@ export function SettingsView(props: {
     setHost(DEFAULT_SETTINGS.host)
     setPort(String(DEFAULT_SETTINGS.port))
     setVerifyUpstream(DEFAULT_SETTINGS.verifyUpstream)
+    setScopeEnabled(DEFAULT_SETTINGS.scope.enabled)
+    setScopeRules(DEFAULT_SETTINGS.scope.rules)
+    setRules(DEFAULT_SETTINGS.rules)
     setApplying(true)
     setMessage(null)
     try {
-      await props.onApply({
-        host: DEFAULT_SETTINGS.host,
-        port: String(DEFAULT_SETTINGS.port),
-        verifyUpstream: DEFAULT_SETTINGS.verifyUpstream,
-        interceptRequests: DEFAULT_SETTINGS.interceptRequests,
-        interceptResponses: DEFAULT_SETTINGS.interceptResponses,
-      })
+      await props.onApply(DEFAULT_SETTINGS)
+      savedTools.current = toolsKey(DEFAULT_SETTINGS.scope.enabled, DEFAULT_SETTINGS.scope.rules, DEFAULT_SETTINGS.rules)
       setMessage('デフォルトに戻しました')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '設定を適用できませんでした')
@@ -124,10 +173,114 @@ export function SettingsView(props: {
         Intercept responses
       </label>
       <p className="note">
-        Intercept はすぐに切り替わり、次回の起動にも残ります。待受アドレス、ポート、証明書の検証は Apply で反映します。Restore defaults は 127.0.0.1:8080、証明書の検証あり、Intercept オフに戻します。
+        Intercept はすぐに切り替わり、次回の起動にも残ります。Scope と Match & Replace も入力すると保存されます。待受アドレス、ポート、証明書の検証は Apply で反映します。Restore defaults は 127.0.0.1:8080、証明書の検証あり、Intercept オフ、Scope と置換なしに戻します。
+      </p>
+      <h2>Scope</h2>
+      <label className="check">
+        <input type="checkbox" checked={scopeEnabled} onChange={(event) => setScopeEnabled(event.target.checked)} />
+        対象範囲だけを Intercept と Intruder と履歴の絞り込みに使う
+      </label>
+      <div className="rule-list">
+        {scopeRules.map((rule, index) => (
+          <div className="rule-row scope-row" key={index}>
+            <input
+              type="checkbox"
+              checked={rule.enabled}
+              aria-label={`Scope ${index + 1}`}
+              onChange={(event) => updateScope(index, { ...rule, enabled: event.target.checked })}
+            />
+            <input
+              value={rule.host}
+              aria-label={`Scope host ${index + 1}`}
+              placeholder="host regex"
+              spellCheck={false}
+              onChange={(event) => updateScope(index, { ...rule, host: event.target.value })}
+            />
+            <input
+              value={rule.path}
+              aria-label={`Scope path ${index + 1}`}
+              placeholder="path regex"
+              spellCheck={false}
+              onChange={(event) => updateScope(index, { ...rule, path: event.target.value })}
+            />
+            <button type="button" onClick={() => setScopeRules(scopeRules.filter((_, ruleIndex) => ruleIndex !== index))}>
+              Remove
+            </button>
+          </div>
+        ))}
+      </div>
+      <button type="button" onClick={() => setScopeRules([...scopeRules, { enabled: true, host: '', path: '' }])}>
+        Add scope rule
+      </button>
+      <p className="note">
+        有効なルールのどれかに一致した URL だけが対象です。ホストは全体に一致させ(example.com は evilexample.com に一致しません)、大文字小文字を区別しません。パスは一部が一致すれば対象で、大文字小文字を区別します。空欄の項目は制限しません。`*` は任意の文字列です。変更すると自動で保存します。Scope がオフのときはすべての URL が対象です。
+        {toolsNote ? ` ${toolsNote}` : ''}
+      </p>
+      <h2>Match & Replace</h2>
+      <div className="rule-list">
+        {rules.map((rule, index) => (
+          <div className="rule-row" key={index}>
+            <input
+              type="checkbox"
+              checked={rule.enabled}
+              aria-label={`Rule ${index + 1}`}
+              onChange={(event) => updateRule(index, { ...rule, enabled: event.target.checked })}
+            />
+            <select
+              aria-label={`Rule direction ${index + 1}`}
+              value={rule.direction}
+              onChange={(event) => updateRule(index, { ...rule, direction: event.target.value === 'response' ? 'response' : 'request' })}
+            >
+              <option value="request">Request</option>
+              <option value="response">Response</option>
+            </select>
+            <select
+              aria-label={`Rule part ${index + 1}`}
+              value={rule.part}
+              onChange={(event) => updateRule(index, { ...rule, part: event.target.value === 'body' ? 'body' : 'header' })}
+            >
+              <option value="header">Header</option>
+              <option value="body">Body</option>
+            </select>
+            <input
+              value={rule.match}
+              aria-label={`Rule match ${index + 1}`}
+              placeholder="match regex"
+              spellCheck={false}
+              onChange={(event) => updateRule(index, { ...rule, match: event.target.value })}
+            />
+            <input
+              value={rule.replace}
+              aria-label={`Rule replace ${index + 1}`}
+              placeholder="replace"
+              spellCheck={false}
+              onChange={(event) => updateRule(index, { ...rule, replace: event.target.value })}
+            />
+            <button type="button" onClick={() => setRules(rules.filter((_, ruleIndex) => ruleIndex !== index))}>
+              Remove
+            </button>
+          </div>
+        ))}
+      </div>
+      <button
+        type="button"
+        onClick={() => setRules([...rules, { enabled: true, direction: 'request', part: 'header', match: '', replace: '' }])}
+      >
+        Add rule
+      </button>
+      <p className="note">
+        有効なルールを上から順に、Intercept の前に適用します。Intercept がオフでも動きます。正規表現は大文字小文字を区別し、`^` と `$` は行頭と行末に一致し、`$1` でグループを使えます。ヘッダのルールは開始行(`GET / HTTP/1.1` など)も対象です。ヘッダだけのルールは応答をストリームのまま流しますが、本文のルールは text、JSON、XML、JavaScript などの応答を最後まで読んでから置換します(SSE と、それ以外のバイナリは置換しません)。履歴には置換後の内容が残ります。本文を変えたときだけ Content-Length を付け直し、Content-Encoding と Transfer-Encoding を外します。8MB を超える本文は置換しません。
       </p>
     </form>
   )
+
+  function updateScope(index: number, rule: ScopeRule) {
+    setScopeRules(scopeRules.map((current, ruleIndex) => (ruleIndex === index ? rule : current)))
+  }
+
+  function updateRule(index: number, rule: MatchReplaceRule) {
+    setRules(rules.map((current, ruleIndex) => (ruleIndex === index ? rule : current)))
+  }
 }
 
 function formatEndpoint(host: string, port: number): string {

@@ -1,5 +1,6 @@
 import http2, { type ClientHttp2Stream, type IncomingHttpHeaders, type OutgoingHttpHeaders, type ServerHttp2Stream } from 'node:http2'
 import type { TLSSocket } from 'node:tls'
+import { applyMatchReplace, rulesFor, type RewriteResult } from '../shared/match-replace.js'
 import type { ExchangeDetail } from '../shared/types.js'
 import {
   BUFFER_LIMIT,
@@ -7,6 +8,7 @@ import {
   decodeForDisplay,
   editorToHttp2Headers,
   formatMessage,
+  isRewritableContentType,
   parseEditorMessage,
   reasonPhrase,
   type HeaderField,
@@ -70,15 +72,22 @@ async function handleStream(
   const id = hooks.nextId()
   const started = Date.now()
   const declared = Number(headers['content-length'] ?? 0)
-  const interceptRequest = hooks.settings().requests && (!Number.isFinite(declared) || declared <= BUFFER_LIMIT)
+  const largeRequest = Number.isFinite(declared) && declared > BUFFER_LIMIT
+  const holdRequest = hooks.settings().requests && !largeRequest && hooks.inScope(url)
+  const rewriteRequest = rulesFor(hooks.rules(), 'request').length > 0
+  // 応答を全部溜めるのは、止める場合と、本文を書き換えるルールがある場合だけ。ヘッダだけのルールはストリームのまま当てる。
+  const bufferResponse = (hooks.settings().responses && hooks.inScope(url)) || rulesFor(hooks.rules(), 'response').some((rule) => rule.part === 'body')
 
-  if (interceptRequest) {
+  if (holdRequest || rewriteRequest) {
     const limited = await readLimited(clientStream, BUFFER_LIMIT)
     if (limited.overflow) {
       const presented = presentRequest(headers, limited.body, true)
-      emit(hooks, id, method, url, null, null, started, presented.text, '', true, null)
-      const req = upstream.request(sanitizeRequest(headers, host, port))
-      const response = collectResponse(req, hooks.settings().responses ? BUFFER_LIMIT : Number.POSITIVE_INFINITY)
+      const rewrite = applyMatchReplace(presented.text, 'request', hooks.rules(), false)
+      emit(hooks, id, method, url, null, null, started, rewrite.text, '', true, null)
+      const baseHeaders = sanitizeRequest(headers, host, port)
+      // 本文の残りはストリームで送るので、元の content-length を保つ。
+      const req = upstream.request(rewrite.headerChanged ? headerOnlyHttp2(rewrite.text, 'request', scheme, null, baseHeaders) : baseHeaders)
+      const response = collectResponse(req, bufferResponse ? BUFFER_LIMIT : Number.POSITIVE_INFINITY)
       const write = (chunk: Buffer) => {
         if (!req.write(chunk)) clientStream.pause()
       }
@@ -96,47 +105,51 @@ async function handleStream(
       const accepted = req.write(limited.body)
       if (clientStream.readableEnded || clientStream.closed) finish()
       else if (accepted) clientStream.resume()
-      await deliver(clientStream, req, response, hooks, id, method, url, presented.text, started)
+      await deliver(clientStream, req, response, hooks, id, method, url, rewrite.text, started, undefined, bufferResponse)
       return
     }
     const body = limited.body
     const presented = presentRequest(headers, body, false)
-    emit(hooks, id, method, url, null, null, started, presented.text, '', presented.readOnly, null)
-    const decision = await hooks.hold(
-      {
-        id,
-        direction: 'request',
-        method,
-        url,
-        protocol: 'HTTP/2',
-        text: presented.text,
-        readOnly: presented.readOnly,
-      },
-      clientStream,
-    )
-    if (decision.action === 'drop') {
-      if (!clientStream.closed) clientStream.close(http2.constants.NGHTTP2_CANCEL)
-      return
-    }
-    let outgoingHeaders = sanitizeRequest(headers, host, port)
-    let outgoingBody = body
-    let requestText = presented.text
-    if (!presented.readOnly && decision.text !== undefined && decision.text !== presented.text) {
-      requestText = decision.text
-      outgoingHeaders = editorToHttp2Headers(decision.text, 'request', scheme)
-      outgoingBody = parseEditorMessage(decision.text).body
+    const rewrite = applyMatchReplace(presented.text, 'request', hooks.rules(), !presented.readOnly)
+    emit(hooks, id, method, url, null, null, started, rewrite.text, '', presented.readOnly, null)
+    const baseHeaders = sanitizeRequest(headers, host, port)
+    let outgoingHeaders = rewrittenHeaders(rewrite, 'request', scheme, body, baseHeaders)
+    let outgoingBody = rewrite.bodyChanged ? parseEditorMessage(rewrite.text).body : body
+    let requestText = rewrite.text
+    if (holdRequest) {
+      const decision = await hooks.hold(
+        {
+          id,
+          direction: 'request',
+          method,
+          url,
+          protocol: 'HTTP/2',
+          text: requestText,
+          readOnly: presented.readOnly,
+        },
+        clientStream,
+      )
+      if (decision.action === 'drop') {
+        if (!clientStream.closed) clientStream.close(http2.constants.NGHTTP2_CANCEL)
+        return
+      }
+      if (!presented.readOnly && decision.text !== undefined && decision.text !== requestText) {
+        requestText = decision.text
+        outgoingHeaders = editorToHttp2Headers(decision.text, 'request', scheme)
+        outgoingBody = parseEditorMessage(decision.text).body
+      }
     }
     const req = upstream.request(outgoingHeaders)
-    const response = collectResponse(req, hooks.settings().responses ? BUFFER_LIMIT : Number.POSITIVE_INFINITY)
+    const response = collectResponse(req, bufferResponse ? BUFFER_LIMIT : Number.POSITIVE_INFINITY)
     endBody(req, outgoingBody)
-    await deliver(clientStream, req, response, hooks, id, method, url, requestText, started)
+    await deliver(clientStream, req, response, hooks, id, method, url, requestText, started, undefined, bufferResponse)
     return
   }
 
   const requestCapture: Buffer[] = []
   let requestTotal = 0
   const req = upstream.request(sanitizeRequest(headers, host, port))
-  const response = collectResponse(req, hooks.settings().responses ? BUFFER_LIMIT : Number.POSITIVE_INFINITY)
+  const response = collectResponse(req, bufferResponse ? BUFFER_LIMIT : Number.POSITIVE_INFINITY)
   clientStream.on('aborted', () => req.close(http2.constants.NGHTTP2_CANCEL))
   clientStream.on('error', () => req.close(http2.constants.NGHTTP2_CANCEL))
   clientStream.on('data', (chunk: Buffer) => {
@@ -151,7 +164,7 @@ async function handleStream(
   emit(hooks, id, method, url, null, null, started, initial.text, '', initial.readOnly, null)
   await deliver(clientStream, req, response, hooks, id, method, url, initial.text, started, () =>
     presentRequest(headers, Buffer.concat(requestCapture), requestTotal > Buffer.concat(requestCapture).length).text,
-  )
+  bufferResponse)
 }
 
 async function deliver(
@@ -164,58 +177,77 @@ async function deliver(
   url: string,
   requestText: string,
   started: number,
-  requestTextAfter?: () => string,
+  requestTextAfter: (() => string) | undefined,
+  bufferResponse: boolean,
 ): Promise<void> {
   const headers = await response.headers()
   const requestNow = () => requestTextAfter?.() ?? requestText
-  if (hooks.settings().responses) {
+  const holdResponse = hooks.settings().responses && hooks.inScope(url)
+  const contentType = headers['content-type']
+  if (bufferResponse && (holdResponse || isRewritableContentType(Array.isArray(contentType) ? contentType[0] : contentType))) {
     await response.finished()
     if (response.overflow()) {
-      writeResponse(clientStream, sanitizeResponse(headers), null, response, req)
+      const presented = presentResponse(headers, response.captured(), true)
+      const rewrite = applyMatchReplace(presented.text, 'response', hooks.rules(), false)
+      const baseHeaders = sanitizeResponse(headers)
+      const outgoing = rewrite.headerChanged ? headerOnlyHttp2(rewrite.text, 'response', 'https', null, baseHeaders) : baseHeaders
+      writeResponse(clientStream, outgoing, null, response, req)
       await response.streamEnded()
       if (!clientStream.writableEnded) clientStream.end()
-      const presented = presentResponse(headers, response.captured(), true)
-      emit(hooks, id, method, url, Number(headers[':status'] ?? 0), response.total(), started, requestNow(), presented.text, true, null)
+      emit(hooks, id, method, url, Number(headers[':status'] ?? 0), response.total(), started, requestNow(), rewrite.text, true, null)
       return
     }
     const body = response.bufferedBody()
     const presented = presentResponse(headers, body, false)
-    emit(hooks, id, method, url, null, null, started, requestNow(), presented.text, presented.readOnly, null)
-    const decision = await hooks.hold(
-      {
-        id,
-        direction: 'response',
-        method,
-        url,
-        protocol: 'HTTP/2',
-        text: presented.text,
-        readOnly: presented.readOnly,
-      },
-      clientStream,
-    )
-    if (decision.action === 'drop') {
-      if (!clientStream.closed) clientStream.close(http2.constants.NGHTTP2_CANCEL)
-      req.close(http2.constants.NGHTTP2_CANCEL)
-      return
-    }
-    let outgoingHeaders: OutgoingHttpHeaders = sanitizeResponse(headers)
-    let outgoingBody = body
-    let responseText = presented.text
-    if (!presented.readOnly && decision.text !== undefined && decision.text !== presented.text) {
-      responseText = decision.text
-      outgoingHeaders = editorToHttp2Headers(decision.text, 'response', 'https')
-      outgoingBody = parseEditorMessage(decision.text).body
+    const rewrite = applyMatchReplace(presented.text, 'response', hooks.rules(), !presented.readOnly)
+    const baseHeaders = sanitizeResponse(headers)
+    let outgoingHeaders = rewrittenHeaders(rewrite, 'response', 'https', body, baseHeaders)
+    let outgoingBody = rewrite.bodyChanged ? parseEditorMessage(rewrite.text).body : body
+    let responseText = rewrite.text
+    if (holdResponse) {
+      emit(hooks, id, method, url, null, null, started, requestNow(), responseText, presented.readOnly, null)
+      const decision = await hooks.hold(
+        {
+          id,
+          direction: 'response',
+          method,
+          url,
+          protocol: 'HTTP/2',
+          text: responseText,
+          readOnly: presented.readOnly,
+        },
+        clientStream,
+      )
+      if (decision.action === 'drop') {
+        if (!clientStream.closed) clientStream.close(http2.constants.NGHTTP2_CANCEL)
+        req.close(http2.constants.NGHTTP2_CANCEL)
+        return
+      }
+      if (!presented.readOnly && decision.text !== undefined && decision.text !== responseText) {
+        responseText = decision.text
+        outgoingHeaders = editorToHttp2Headers(decision.text, 'response', 'https')
+        outgoingBody = parseEditorMessage(decision.text).body
+      }
     }
     writeResponse(clientStream, outgoingHeaders, outgoingBody, {})
     emit(hooks, id, method, url, Number(outgoingHeaders[':status'] ?? 0), outgoingBody.length, started, requestNow(), responseText, presented.readOnly, null)
     return
   }
 
-  writeResponse(clientStream, sanitizeResponse(headers), null, response, req)
-  await response.finished()
+  const baseHeaders = sanitizeResponse(headers)
+  const hasRules = rulesFor(hooks.rules(), 'response').length > 0
+  let outgoing: OutgoingHttpHeaders = baseHeaders
+  if (hasRules) {
+    const headOnly = applyMatchReplace(presentResponse(headers, Buffer.alloc(0), false).text, 'response', hooks.rules(), false)
+    if (headOnly.headerChanged) outgoing = headerOnlyHttp2(headOnly.text, 'response', 'https', null, baseHeaders)
+  }
+  writeResponse(clientStream, outgoing, null, response, req)
+  // finished() は溜め込みの上限で解決する。本文を流しているときは、上流が終わるまで閉じない。
+  await response.streamEnded()
   if (!clientStream.writableEnded) clientStream.end()
   const body = response.captured()
   const presented = presentResponse(headers, body, response.total() > body.length)
+  const shown = hasRules ? applyMatchReplace(presented.text, 'response', hooks.rules(), false).text : presented.text
   emit(
     hooks,
     id,
@@ -225,10 +257,46 @@ async function deliver(
     response.total(),
     started,
     requestNow(),
-    presented.text,
+    shown,
     presented.readOnly,
     null,
   )
+}
+
+function rewrittenHeaders(
+  rewrite: RewriteResult,
+  kind: 'request' | 'response',
+  scheme: 'http' | 'https',
+  originalBody: Buffer,
+  fallback: OutgoingHttpHeaders,
+): OutgoingHttpHeaders {
+  if (!rewrite.changed) return fallback
+  if (rewrite.bodyChanged) return editorToHttp2Headers(rewrite.text, kind, scheme)
+  return headerOnlyHttp2(rewrite.text, kind, scheme, originalBody, fallback)
+}
+
+function headerOnlyHttp2(
+  text: string,
+  kind: 'request' | 'response',
+  scheme: 'http' | 'https',
+  originalBody: Buffer | null,
+  fallback: OutgoingHttpHeaders,
+): OutgoingHttpHeaders {
+  try {
+    const next = editorToHttp2Headers(text, kind, scheme)
+    const message = parseEditorMessage(text)
+    const encoding = message.headers.find((header) => header.name.toLowerCase() === 'content-encoding')
+    if (encoding) next['content-encoding'] = encoding.value
+    // originalBody が null のときは本文を書き換えず、元の content-length をそのまま使う。
+    if (originalBody === null) {
+      if (fallback['content-length'] !== undefined) next['content-length'] = String(fallback['content-length'])
+      else delete next['content-length']
+    } else if (originalBody.length > 0) next['content-length'] = String(originalBody.length)
+    else delete next['content-length']
+    return next
+  } catch {
+    return fallback
+  }
 }
 
 function endBody(stream: { end: (chunk?: Buffer) => void }, body: Buffer): void {

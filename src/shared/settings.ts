@@ -1,9 +1,14 @@
+import { normalizeRules, type MatchReplaceRule } from './match-replace.js'
+import { EMPTY_SCOPE, normalizeScope, type ScopeSettings } from './scope.js'
+
 export type ProxySettings = {
   host: string
   port: number
   verifyUpstream: boolean
   interceptRequests: boolean
   interceptResponses: boolean
+  scope: ScopeSettings
+  rules: MatchReplaceRule[]
 }
 
 export const DEFAULT_SETTINGS: ProxySettings = {
@@ -12,6 +17,8 @@ export const DEFAULT_SETTINGS: ProxySettings = {
   verifyUpstream: true,
   interceptRequests: false,
   interceptResponses: false,
+  scope: EMPTY_SCOPE,
+  rules: [],
 }
 
 export function normalizeSettings(input: unknown): { ok: true; settings: ProxySettings } | { ok: false; error: string } {
@@ -27,7 +34,11 @@ export function normalizeSettings(input: unknown): { ok: true; settings: ProxySe
   if (typeof interceptRequests !== 'boolean') return interceptRequests
   const interceptResponses = normalizeFlag(source.interceptResponses, 'Intercept responses')
   if (typeof interceptResponses !== 'boolean') return interceptResponses
-  return { ok: true, settings: { host, port, verifyUpstream, interceptRequests, interceptResponses } }
+  const scope = normalizeScope(source.scope)
+  if (!scope.ok) return scope
+  const rules = normalizeRules(source.rules)
+  if (!rules.ok) return rules
+  return { ok: true, settings: { host, port, verifyUpstream, interceptRequests, interceptResponses, scope: scope.scope, rules: rules.rules } }
 }
 
 export function isLoopbackAddress(host: string): boolean {

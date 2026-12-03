@@ -7,7 +7,8 @@ import { writeProxyLog } from './log-file.js'
 import { readSettings, writeSettings } from './settings-file.js'
 import { discardSession, openSessionLog, type SessionLog } from './session-log.js'
 import { createBrowser } from './browser.js'
-import { isLoopbackAddress, normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
+import { urlInScope } from '../shared/scope.js'
+import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
 import { historySummary, type AppState, type BrowserCommand, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -30,13 +31,7 @@ let intercept: InterceptSettings = { requests: false, responses: false }
 let error: string | null = null
 let session: SessionLog | null = null
 let settingsPath = ''
-let saved: ProxySettings = {
-  host: '127.0.0.1',
-  port: 8080,
-  verifyUpstream: true,
-  interceptRequests: false,
-  interceptResponses: false,
-}
+let saved: ProxySettings = { ...DEFAULT_SETTINGS }
 let liveHost = saved.host
 let pendingSettings: ProxySettings | null = null
 let rebindWaiter: { resolve: () => void; reject: (error: Error) => void } | null = null
@@ -66,6 +61,8 @@ function state(): AppState {
     verifyUpstream: saved.verifyUpstream,
     interceptRequests: intercept.requests,
     interceptResponses: intercept.responses,
+    scope: saved.scope,
+    rules: saved.rules,
     error,
   }
 }
@@ -99,7 +96,7 @@ function finishListen(message: Extract<ChildMessage, { type: 'ready' }>): void {
   rebindWaiter = null
   intercept = { requests: saved.interceptRequests, responses: saved.interceptResponses }
   intercepts.splice(0, intercepts.length)
-  child?.postMessage({ type: 'intercept', requests: intercept.requests, responses: intercept.responses })
+  pushTools()
   broadcast({ type: 'intercept-sync', items: [] })
   void browser.applyProxy().catch((cause: unknown) => {
     console.error('[webproxy] browser proxy', cause)
@@ -112,8 +109,13 @@ function rememberIntercept(next: InterceptSettings): void {
   intercept = next
   saved = { ...saved, interceptRequests: next.requests, interceptResponses: next.responses }
   if (settingsPath) writeSettings(settingsPath, saved)
-  child?.postMessage({ type: 'intercept', requests: next.requests, responses: next.responses })
+  pushTools()
   publishState()
+}
+
+function pushTools(): void {
+  child?.postMessage({ type: 'intercept', requests: intercept.requests, responses: intercept.responses })
+  child?.postMessage({ type: 'tools', scope: saved.scope, rules: saved.rules })
 }
 
 async function boot(): Promise<void> {
@@ -312,6 +314,10 @@ app.on('will-quit', () => {
 
 ipcMain.handle('state:get', () => state())
 ipcMain.handle('history:get', () => session?.summaries() ?? [])
+ipcMain.handle('history:search', (_event, text: unknown) => {
+  if (typeof text !== 'string') return []
+  return session?.search(text) ?? []
+})
 ipcMain.handle('history:item', (_event, id: unknown) => {
   if (typeof id !== 'number' || !Number.isInteger(id)) return null
   return session?.get(id) ?? null
@@ -342,8 +348,10 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
   const parsed = normalizeSettings(input)
   if (!parsed.ok) throw new Error(parsed.error)
   const next = parsed.settings
+  // 自動保存は Scope と置換だけを書く。待受や Intercept の確定済みの値は上書きしない。
+  const toolsOnly = Boolean(input && typeof input === 'object' && (input as { toolsOnly?: unknown }).toolsOnly === true)
   const listenChanged = next.host !== saved.host || next.port !== saved.port || next.verifyUpstream !== saved.verifyUpstream
-  if (next.host !== saved.host && !isLoopbackAddress(next.host)) {
+  if (!toolsOnly && next.host !== saved.host && !isLoopbackAddress(next.host)) {
     // 認証のないプロキシを外部に公開すると、LAN 上の誰でもこの Mac の内側へ到達できる。
     const parent = BrowserWindow.getFocusedWindow() ?? mainWindow
     const options = {
@@ -358,8 +366,20 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
     const choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
     if (choice.response !== 1) throw new Error('外部公開をキャンセルしました')
   }
-  rememberIntercept({ requests: next.interceptRequests, responses: next.interceptResponses })
-  if (!listenChanged) return state()
+  saved = toolsOnly
+    ? { ...saved, scope: next.scope, rules: next.rules }
+    : {
+        ...saved,
+        scope: next.scope,
+        rules: next.rules,
+        interceptRequests: next.interceptRequests,
+        interceptResponses: next.interceptResponses,
+      }
+  if (!toolsOnly) intercept = { requests: next.interceptRequests, responses: next.interceptResponses }
+  if (settingsPath) writeSettings(settingsPath, saved)
+  pushTools()
+  publishState()
+  if (toolsOnly || !listenChanged) return state()
   if (!child) throw new Error('プロキシが起動していません')
   pendingSettings = next
   const done = new Promise<void>((resolve, reject) => {
@@ -426,6 +446,7 @@ ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; sou
   if (!input || typeof input.url !== 'string' || typeof input.requestText !== 'string') {
     return failure('リクエストの形式が正しくありません')
   }
+  if (input.source === 'intruder' && !urlInScope(input.url, saved.scope)) return failure('Scope の外なので送りません')
   if (!child) return failure('プロキシが起動していません')
   const token = repeatToken++
   return new Promise<RepeatResult>((resolve) => {

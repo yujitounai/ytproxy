@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { attackPlan, payloadLines, positionCount, type AttackType } from '@shared/intruder'
+import { urlInScope, type ScopeSettings } from '@shared/scope'
 import { MessagePane } from './MessagePane'
 
 const ROW_HEIGHT = 28
@@ -19,6 +20,7 @@ type AttackRow = {
 export function IntruderView(props: {
   url: string
   requestText: string
+  scope: ScopeSettings
   onChangeUrl: (value: string) => void
   onChangeRequest: (value: string) => void
 }) {
@@ -58,6 +60,10 @@ export function IntruderView(props: {
   }
 
   async function startAttack() {
+    if (!urlInScope(props.url, props.scope)) {
+      setNotice('Scope の外なので送りません。Settings の対象範囲を確認してください。')
+      return
+    }
     const plan = attackPlan(props.requestText, attack, payloads.slice(0, setsNeeded))
     if (!plan.ok) {
       setNotice(plan.error)

@@ -1,14 +1,16 @@
 import { chmodSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import type { ExchangeDetail, HistorySummary } from '../shared/types.js'
+import { contentTypeOf, type ExchangeDetail, type HistoryHit, type HistorySummary } from '../shared/types.js'
 
-const columns = 'id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only'
+const columns = 'id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only, content_type'
+const SEARCH_LIMIT = 500
 
 export type SessionLog = {
   filePath: string
   upsert(detail: ExchangeDetail): void
   clear(): void
   summaries(): HistorySummary[]
+  search(text: string): HistoryHit[]
   get(id: number): ExchangeDetail | null
   entries(): Generator<ExchangeDetail>
   close(): void
@@ -33,12 +35,14 @@ export function openSessionLog(filePath: string): SessionLog {
       error TEXT,
       request_text TEXT NOT NULL,
       response_text TEXT NOT NULL,
-      read_only INTEGER NOT NULL
+      read_only INTEGER NOT NULL,
+      content_type TEXT NOT NULL DEFAULT ''
     );
   `)
+  ensureContentType(db)
   const upsert = db.prepare(`
     INSERT INTO exchanges (${columns})
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       source = excluded.source,
       method = excluded.method,
@@ -50,12 +54,23 @@ export function openSessionLog(filePath: string): SessionLog {
       error = excluded.error,
       request_text = excluded.request_text,
       response_text = excluded.response_text,
-      read_only = excluded.read_only
+      read_only = excluded.read_only,
+      content_type = excluded.content_type
   `)
   const summaryStmt = db.prepare(`
-    SELECT id, source, method, url, status, length, protocol, error
+    SELECT id, source, method, url, status, length, protocol, error, content_type
     FROM exchanges
     ORDER BY id DESC
+  `)
+  const searchStmt = db.prepare(`
+    SELECT id, url, request_text, response_text
+    FROM exchanges
+    WHERE lower(url) LIKE ? ESCAPE '\\'
+       OR lower(method) LIKE ? ESCAPE '\\'
+       OR lower(request_text) LIKE ? ESCAPE '\\'
+       OR lower(response_text) LIKE ? ESCAPE '\\'
+    ORDER BY id DESC
+    LIMIT ${SEARCH_LIMIT}
   `)
   const getStmt = db.prepare(`SELECT ${columns} FROM exchanges WHERE id = ?`)
   const clearStmt = db.prepare('DELETE FROM exchanges')
@@ -77,6 +92,7 @@ export function openSessionLog(filePath: string): SessionLog {
         detail.requestText,
         detail.responseText,
         detail.readOnly ? 1 : 0,
+        contentTypeOf(detail.responseText),
       )
     },
     clear() {
@@ -84,6 +100,12 @@ export function openSessionLog(filePath: string): SessionLog {
     },
     summaries() {
       return summaryStmt.all().map((row) => toSummary(asRow(row)))
+    },
+    search(text) {
+      const needle = text.trim().toLowerCase().slice(0, 200)
+      if (!needle) return []
+      const pattern = `%${needle.replace(/[\\%_]/g, (char) => `\\${char}`)}%`
+      return searchStmt.all(pattern, pattern, pattern, pattern).map((row) => toHit(asRow(row), needle))
     },
     get(id) {
       const row = getStmt.get(id)
@@ -133,13 +155,47 @@ function toSummary(row: Record<string, unknown>): HistorySummary {
     status: numberOrNull(row.status),
     length: numberOrNull(row.length),
     protocol: stringOf(row.protocol),
+    contentType: stringOf(row.content_type),
     error: row.error === null || row.error === undefined ? null : stringOf(row.error),
   }
 }
 
+function toHit(row: Record<string, unknown>, needle: string): HistoryHit {
+  const id = numberOrNull(row.id) ?? 0
+  const request = stringOf(row.request_text)
+  const response = stringOf(row.response_text)
+  const url = stringOf(row.url)
+  const requestAt = request.toLowerCase().indexOf(needle)
+  if (requestAt >= 0) return { id, side: 'request', at: requestAt, snippet: excerpt(request, requestAt, needle.length) }
+  const responseAt = response.toLowerCase().indexOf(needle)
+  if (responseAt >= 0) return { id, side: 'response', at: responseAt, snippet: excerpt(response, responseAt, needle.length) }
+  const urlAt = url.toLowerCase().indexOf(needle)
+  return { id, side: 'url', at: Math.max(0, urlAt), snippet: excerpt(url, Math.max(0, urlAt), needle.length) }
+}
+
+function excerpt(text: string, at: number, length: number): string {
+  const start = Math.max(0, at - 36)
+  const end = Math.min(text.length, at + length + 36)
+  return text.slice(start, end).replace(/\s+/g, ' ').trim()
+}
+
+function ensureContentType(db: DatabaseSync): void {
+  const rows = db.prepare('PRAGMA table_info(exchanges)').all()
+  const names = rows.map((row) => stringOf(asRow(row).name))
+  if (!names.includes('content_type')) db.exec(`ALTER TABLE exchanges ADD COLUMN content_type TEXT NOT NULL DEFAULT ''`)
+}
+
 function toDetail(row: Record<string, unknown>): ExchangeDetail {
+  const summary = toSummary(row)
   return {
-    ...toSummary(row),
+    id: summary.id,
+    source: summary.source,
+    method: summary.method,
+    url: summary.url,
+    status: summary.status,
+    length: summary.length,
+    protocol: summary.protocol,
+    error: summary.error,
     durationMs: numberOrNull(row.duration_ms),
     requestText: stringOf(row.request_text),
     responseText: stringOf(row.response_text),

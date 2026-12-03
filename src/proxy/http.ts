@@ -495,6 +495,14 @@ function fieldsToHttp2(
   return result
 }
 
+// 本文の置換をかけてよい種類か。SSE やバイナリは溜めずに素通しする。
+export function isRewritableContentType(contentType: string | undefined): boolean {
+  if (!contentType) return true
+  const value = contentType.toLowerCase()
+  if (value.includes('event-stream')) return false
+  return value.startsWith('text/') || /json|xml|javascript|ecmascript|x-www-form-urlencoded|html/.test(value)
+}
+
 export function expectsContinue(headers: HeaderField[]): boolean {
   return (headerValue(headers, 'expect') ?? '').toLowerCase().includes('100-continue')
 }

@@ -1,6 +1,8 @@
 import http2, { type IncomingHttpHeaders } from 'node:http2'
 import net from 'node:net'
 import tls from 'node:tls'
+import type { MatchReplaceRule } from '../shared/match-replace.js'
+import { urlInScope, type ScopeSettings } from '../shared/scope.js'
 import type { ExchangeDetail, InterceptItem, InterceptSettings, ProxyEvent, RepeatResult } from '../shared/types.js'
 import { hostSecureContext, type CertificateAuthority, createCertificateAuthority } from './certs.js'
 import { serveHttp2 } from './h2.js'
@@ -34,6 +36,7 @@ export type ProxyController = {
   nextId(): number
   caCertPem: string
   setIntercept(settings: InterceptSettings): void
+  setTools(tools: { scope: ScopeSettings; rules: MatchReplaceRule[] }): void
   decide(id: number, direction: 'request' | 'response', action: 'forward' | 'drop', text?: string): void
   release(overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }>): string[]
   repeat(input: { url: string; requestText: string; source?: 'repeater' | 'intruder' }): Promise<RepeatResult>
@@ -57,6 +60,8 @@ export async function startProxy(options: {
   const sockets = new Set<net.Socket>()
   let next = Math.max(1, Math.floor(options.startId ?? 1))
   let intercept: InterceptSettings = { requests: false, responses: false }
+  let scope: ScopeSettings = { enabled: false, rules: [] }
+  let rules: MatchReplaceRule[] = []
   let closed = false
 
   const emit = (event: ProxyEvent) => {
@@ -64,6 +69,8 @@ export async function startProxy(options: {
   }
   const hooks = (): ProxyHooks => ({
     settings: () => intercept,
+    inScope: (url) => urlInScope(url, scope),
+    rules: () => rules,
     nextId: () => next++,
     emit: (detail) => emit({ type: 'exchange', detail }),
     hold: (item, watch) => {
@@ -198,6 +205,10 @@ export async function startProxy(options: {
     setIntercept(settings) {
       intercept = { ...settings }
     },
+    setTools(tools) {
+      scope = tools.scope
+      rules = tools.rules
+    },
     decide(id, direction, action, text) {
       const resolve = holders.get(`${id}:${direction}`)
       if (!resolve) return
@@ -215,6 +226,16 @@ export async function startProxy(options: {
       return pending.map(([key]) => key)
     },
     repeat(input) {
+      if (input.source === 'intruder' && !urlInScope(input.url, scope)) {
+        return Promise.resolve({
+          ok: false,
+          protocol: '',
+          status: null,
+          responseText: '',
+          error: 'Scope の外なので送りません',
+          durationMs: 0,
+        })
+      }
       return repeatRequest(input, { rejectUnauthorized, nextId: () => next++, emit })
     },
     on(listener) {

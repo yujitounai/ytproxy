@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { EMPTY_SCOPE } from '@shared/scope'
 import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings, RepeatResult } from '@shared/types'
 import { BrowserChrome } from './BrowserChrome'
 import { IntruderView } from './IntruderView'
@@ -21,8 +22,12 @@ function Workbench() {
     verifyUpstream: true,
     interceptRequests: false,
     interceptResponses: false,
+    scope: EMPTY_SCOPE,
+    rules: [],
     error: null,
   })
+  // 保存済みの設定を読み込むまでは設定画面を作らない(初期値のまま保存し直して上書きするのを防ぐ)。
+  const [loaded, setLoaded] = useState(false)
   const [history, setHistory] = useState<HistorySummary[]>([])
   const [intercepts, setIntercepts] = useState<InterceptItem[]>([])
   const [pane, setPane] = useState<'proxy' | 'repeater' | 'intruder' | 'settings'>('proxy')
@@ -40,7 +45,7 @@ function Workbench() {
     const api = window.webproxy
     if (!api) return
     const unsub = api.onEvent((event) => {
-      if (event.type === 'state') setState(event.state)
+      if (event.type === 'state') setState(withTools(event.state))
       if (event.type === 'history-clear') setHistory([])
       if (event.type === 'exchange') {
         setHistory((current) => mergeHistory(current, [event.summary]))
@@ -55,7 +60,10 @@ function Workbench() {
         setIntercepts(event.items.filter((item) => !removed.has(holdKey(item))))
       }
     })
-    void api.getState().then(setState)
+    void api.getState().then((next) => {
+      setState(withTools(next))
+      setLoaded(true)
+    })
     void api.getHistory().then((items) => setHistory((current) => mergeHistory(current, items)))
     void api.getIntercepts().then((items) => setIntercepts(items.filter((item) => !removed.has(holdKey(item)))))
     return unsub
@@ -78,7 +86,7 @@ function Workbench() {
         return text === undefined ? { id: item.id, direction: item.direction } : { id: item.id, direction: item.direction, text }
       }),
     )
-    if (next) setState(next)
+    if (next) setState(withTools(next))
   }
 
   async function send() {
@@ -92,10 +100,14 @@ function Workbench() {
   }
 
   const loadDetail = useCallback((id: number) => window.webproxy?.getHistoryItem(id) ?? Promise.resolve(null), [])
+  const searchHistory = useCallback((text: string) => {
+    const search = window.webproxy?.searchHistory
+    return search ? search(text) : Promise.resolve([])
+  }, [])
 
   async function changeIntercept(settings: InterceptSettings) {
     const next = await window.webproxy?.setIntercept(settings)
-    if (next) setState(next)
+    if (next) setState(withTools(next))
   }
 
   function clearHistory() {
@@ -171,6 +183,8 @@ function Workbench() {
           onSendToIntruder={sendToIntruder}
           onClearHistory={clearHistory}
           loadDetail={loadDetail}
+          scope={state.scope ?? EMPTY_SCOPE}
+          search={searchHistory}
         />
       ) : pane === 'repeater' ? (
         <RepeaterView
@@ -183,21 +197,36 @@ function Workbench() {
           onSend={() => void send()}
           onSendToIntruder={() => sendToIntruder({ url: repeatUrl, requestText: repeatRequest })}
         />
-      ) : pane === 'settings' ? (
-        <SettingsView
-          state={state}
-          onApply={async (settings) => {
-            const next = await window.webproxy?.applySettings({ ...settings, port: Number(settings.port) })
-            if (next) setState(next)
-          }}
-          onIntercept={(settings) => void changeIntercept(settings)}
-        />
+      ) : null}
+      {loaded ? (
+        <div className={pane === 'settings' ? 'pane-slot' : 'pane-slot hidden'}>
+          <SettingsView
+            state={state}
+            onApply={async (settings, options) => {
+              const payload = options?.toolsOnly ? { ...settings, toolsOnly: true } : settings
+              const next = await window.webproxy?.applySettings(payload)
+              if (next) setState(withTools(next))
+            }}
+            onIntercept={(settings) => void changeIntercept(settings)}
+          />
+        </div>
       ) : null}
       <div className={pane === 'intruder' ? 'pane-slot' : 'pane-slot hidden'}>
-        <IntruderView key={intruderEpoch} url={intruderUrl} requestText={intruderRequest} onChangeUrl={setIntruderUrl} onChangeRequest={setIntruderRequest} />
+        <IntruderView
+          key={intruderEpoch}
+          url={intruderUrl}
+          requestText={intruderRequest}
+          scope={state.scope ?? EMPTY_SCOPE}
+          onChangeUrl={setIntruderUrl}
+          onChangeRequest={setIntruderRequest}
+        />
       </div>
     </div>
   )
+}
+
+function withTools(state: AppState): AppState {
+  return { ...state, scope: state.scope ?? EMPTY_SCOPE, rules: state.rules ?? [] }
 }
 
 function formatEndpoint(host: string, port: number): string {

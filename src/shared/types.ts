@@ -1,3 +1,6 @@
+import type { MatchReplaceRule } from './match-replace.js'
+import type { ScopeSettings } from './scope.js'
+
 export type ExchangeDetail = {
   id: number
   source: 'proxy' | 'repeater' | 'intruder'
@@ -21,7 +24,22 @@ export type HistorySummary = {
   status: number | null
   length: number | null
   protocol: string
+  contentType: string
   error: string | null
+}
+
+export type HistoryHit = {
+  id: number
+  side: 'request' | 'response' | 'url'
+  at: number
+  snippet: string
+}
+
+export function contentTypeOf(responseText: string): string {
+  const end = responseText.indexOf('\n\n')
+  const head = end === -1 ? responseText.slice(0, 4000) : responseText.slice(0, end)
+  const match = /^content-type:[ \t]*([^\n]+)$/im.exec(head)
+  return match?.[1]?.trim() ?? ''
 }
 
 export function historySummary(detail: ExchangeDetail): HistorySummary {
@@ -33,6 +51,7 @@ export function historySummary(detail: ExchangeDetail): HistorySummary {
     status: detail.status,
     length: detail.length,
     protocol: detail.protocol,
+    contentType: contentTypeOf(detail.responseText),
     error: detail.error,
   }
 }
@@ -73,6 +92,8 @@ export type AppState = {
   verifyUpstream: boolean
   interceptRequests: boolean
   interceptResponses: boolean
+  scope: ScopeSettings
+  rules: MatchReplaceRule[]
   error: string | null
 }
 

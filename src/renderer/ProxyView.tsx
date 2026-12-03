@@ -1,6 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
-import type { ExchangeDetail, HistorySummary, InterceptItem } from '@shared/types'
+import { matchesSummary, type HistoryFilter } from '@shared/history-filter'
+import type { ScopeSettings } from '@shared/scope'
+import type { ExchangeDetail, HistoryHit, HistorySummary, InterceptItem } from '@shared/types'
 import { MessagePane } from './MessagePane'
+
+const EMPTY_FILTER: HistoryFilter = { scopeOnly: false, method: '', status: '', extension: '', mime: '' }
 
 const ROW_HEIGHT = 28
 
@@ -16,8 +20,13 @@ export function ProxyView(props: {
   onSendToRepeater: (detail: ExchangeDetail) => void
   onSendToIntruder: (detail: ExchangeDetail) => void
   onClearHistory: () => void
+  scope: ScopeSettings
+  search: (text: string) => Promise<HistoryHit[]>
 }) {
-  const [filter, setFilter] = useState('')
+  const [filter, setFilter] = useState<HistoryFilter>(EMPTY_FILTER)
+  const [text, setText] = useState('')
+  const [hits, setHits] = useState<Map<number, HistoryHit>>(new Map())
+  const [searching, setSearching] = useState(false)
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [side, setSide] = useState<'request' | 'response'>('request')
   const [menu, setMenu] = useState<HistoryMenuState | null>(null)
@@ -27,14 +36,16 @@ export function ProxyView(props: {
   const [scrollTop, setScrollTop] = useState(0)
   const [viewHeight, setViewHeight] = useState(400)
   const wrapRef = useRef<HTMLDivElement>(null)
-  const needle = filter.trim().toLowerCase()
+  const needle = text.trim().toLowerCase()
   const rows = useMemo(
     () =>
       props.history.filter((item) => {
+        if (!matchesSummary(item, filter, props.scope)) return false
         if (!needle) return true
-        return `${item.method} ${item.url} ${item.status ?? ''} ${item.protocol} ${item.error ?? ''} ${item.source}`.toLowerCase().includes(needle)
+        const summary = `${item.method} ${item.url} ${item.status ?? ''} ${item.protocol} ${item.error ?? ''} ${item.source} ${item.contentType}`.toLowerCase()
+        return summary.includes(needle) || hits.has(item.id)
       }),
-    [props.history, needle],
+    [props.history, props.scope, filter, needle, hits],
   )
   const displayed = rows.find((item) => item.id === selectedId) ?? rows[0] ?? null
   const detailStamp = displayed ? `${displayed.id}:${displayed.status ?? ''}:${displayed.length ?? ''}:${displayed.error ?? ''}` : ''
@@ -53,14 +64,59 @@ export function ProxyView(props: {
     return () => observer.disconnect()
   }, [])
 
+  const filterKey = `${filter.scopeOnly}|${filter.method}|${filter.status}|${filter.extension}|${filter.mime}|${needle}`
   useEffect(() => {
     const node = wrapRef.current
     if (!node) return
     node.scrollTop = 0
     setScrollTop(0)
-  }, [needle])
+  }, [filterKey])
+
+  // 検索は入力が変わったときに 1 回走らせ、通信が増えたときは数秒おきに結果だけ差し替える。
+  // 結果を空にしないので、通信中でも本文だけにヒットした行が点滅して消えない。
+  const historyRef = useRef(props.history)
+  historyRef.current = props.history
+  const searchSeq = useRef(0)
+  const searched = useRef<{ needle: string; history: HistorySummary[] } | null>(null)
+  const searchFn = props.search
+
+  useEffect(() => {
+    if (!needle) {
+      searchSeq.current += 1
+      searched.current = null
+      setHits(new Map())
+      setSearching(false)
+      return
+    }
+    const run = (reset: boolean) => {
+      const seq = ++searchSeq.current
+      const snapshot = historyRef.current
+      if (reset) setSearching(true)
+      void searchFn(text).then((found) => {
+        if (seq !== searchSeq.current) return
+        searched.current = { needle, history: snapshot }
+        setHits(new Map(found.map((hit) => [hit.id, hit])))
+        setSearching(false)
+      })
+    }
+    setHits(new Map())
+    const first = setTimeout(() => run(true), 200)
+    const refresh = setInterval(() => {
+      const last = searched.current
+      if (last && last.needle === needle && last.history !== historyRef.current) run(false)
+    }, 3000)
+    return () => {
+      searchSeq.current += 1
+      clearTimeout(first)
+      clearInterval(refresh)
+    }
+  }, [needle, text, searchFn])
 
   const displayedId = displayed?.id ?? null
+  const displayedHit = displayed ? hits.get(displayed.id) : undefined
+  useEffect(() => {
+    if (displayedHit?.side === 'request' || displayedHit?.side === 'response') setSide(displayedHit.side)
+  }, [displayedId, displayedHit?.side])
   useEffect(() => {
     if (displayedId === null) {
       setOpenDetail(null)
@@ -110,7 +166,39 @@ export function ProxyView(props: {
       <section className="history">
         <div className="panel-head">
           <h2>HTTP history</h2>
-          <input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="絞り込み" spellCheck={false} />
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={filter.scopeOnly}
+              disabled={!props.scope.enabled}
+              onChange={(event) => setFilter({ ...filter, scopeOnly: event.target.checked })}
+            />
+            Scope 内のみ
+          </label>
+        </div>
+        <div className="filter-bar">
+          <label>
+            Method
+            <input value={filter.method} onChange={(event) => setFilter({ ...filter, method: event.target.value })} placeholder="GET, POST" spellCheck={false} />
+          </label>
+          <label>
+            Status
+            <input value={filter.status} onChange={(event) => setFilter({ ...filter, status: event.target.value })} placeholder="200, 2xx" spellCheck={false} />
+          </label>
+          <label>
+            Ext
+            <input value={filter.extension} onChange={(event) => setFilter({ ...filter, extension: event.target.value })} placeholder="js, png" spellCheck={false} />
+          </label>
+          <label>
+            MIME
+            <input value={filter.mime} onChange={(event) => setFilter({ ...filter, mime: event.target.value })} placeholder="json" spellCheck={false} />
+          </label>
+          <label>
+            Search
+            <input className="search" value={text} onChange={(event) => setText(event.target.value)} placeholder="cookie, API key" spellCheck={false} />
+          </label>
+          {searching ? <span className="muted">検索中</span> : null}
+          {hits.size >= 500 ? <span className="muted">本文の一致は新しい 500 件までです</span> : null}
         </div>
         {saveNote ? (
           <p className="note save-note" title={saveNote}>
@@ -133,7 +221,9 @@ export function ProxyView(props: {
               {rows.length === 0 ? (
                 <tr className="empty-row">
                   <td colSpan={6} className="empty">
-                    履歴はまだありません。Open Browser から開くか、上部の待受アドレスへプロキシを向けたクライアントから送ってください。
+                    {props.history.length === 0
+                      ? '履歴はまだありません。Open Browser から開くか、上部の待受アドレスへプロキシを向けたクライアントから送ってください。'
+                      : '条件に一致する履歴はありません。'}
                   </td>
                 </tr>
               ) : (
@@ -222,6 +312,11 @@ export function ProxyView(props: {
               </button>
             </div>
             {displayed.error ? <p className="note">{displayed.error}</p> : null}
+            {displayedHit && displayedHit.snippet ? (
+              <p className="note">
+                検索ヒット: {displayedHit.side === 'request' ? 'リクエスト' : displayedHit.side === 'response' ? 'レスポンス' : 'URL'}の {displayedHit.at + 1} 文字目「{displayedHit.snippet}」
+              </p>
+            ) : null}
             {openDetail && openDetail.id === displayed.id ? (
               <MessagePane
                 text={side === 'request' ? openDetail.requestText : openDetail.responseText}

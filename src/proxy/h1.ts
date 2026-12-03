@@ -1,4 +1,5 @@
 import type { Socket } from 'node:net'
+import { applyMatchReplace, rulesFor, type MatchReplaceRule, type RewriteResult } from '../shared/match-replace.js'
 import type { ExchangeDetail, InterceptItem, InterceptSettings } from '../shared/types.js'
 import { ByteQueue } from './queue.js'
 import {
@@ -10,8 +11,11 @@ import {
   formatMessage,
   forwardHead,
   headerValue,
+  isRewritableContentType,
   messageFromEditor,
+  parseEditorMessage,
   parseHead,
+  serializeHead,
   readBody,
   reasonPhrase,
   requestBodyMode,
@@ -33,6 +37,8 @@ export type CloseWatch = {
 
 export type ProxyHooks = {
   settings: () => InterceptSettings
+  inScope: (url: string) => boolean
+  rules: () => MatchReplaceRule[]
   nextId: () => number
   emit: (detail: ExchangeDetail) => void
   hold: (item: InterceptItem, watch?: CloseWatch) => Promise<{ action: 'forward' | 'drop'; text?: string }>
@@ -165,7 +171,9 @@ async function handleRequest(input: {
   const started = Date.now()
   const id = input.hooks.nextId()
   const headToSend = Buffer.concat([forwardHead(input.head), Buffer.from('\r\n\r\n')])
-  const interceptRequest = input.hooks.settings().requests && !isLarge(mode)
+  const large = isLarge(mode)
+  const holdRequest = shouldHold(input.hooks, 'request', target.url, large)
+  const rewriteRequest = activeRules(input.hooks, 'request')
   let requestText = ''
   let requestReadOnly = false
 
@@ -187,62 +195,80 @@ async function handleRequest(input: {
     })
   }
 
-  if (interceptRequest) {
-    const body = await readBody(input.clientQueue, mode, null, CAPTURE_LIMIT, BUFFER_LIMIT)
-    const formatted = present(requestLine, target.path, parsed.headers, body.decoded, body.truncated || body.overflow)
-    requestText = formatted.text
-    requestReadOnly = formatted.readOnly || body.overflow
-    emitBase({})
+  if (!holdRequest && !rewriteRequest) {
     const upstream = await input.ensureUpstream(target.host, target.port)
-    if (body.overflow) {
-      // 8MB を超える本文は止めずに、読んだ分から先をそのまま上流へ流す。
-      const flow = bindBackpressure(upstream.socket, input.client)
-      try {
-        flow.write(Buffer.concat([headToSend, body.raw ?? Buffer.alloc(0)]))
-        await readBody(input.clientQueue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
-      } finally {
-        flow.stop()
-      }
-      return finishResponse(input, upstream, requestLine.method, parsed.headers, requestLine.version, id, target.url, requestText, started)
+    const flow = bindBackpressure(upstream.socket, input.client)
+    let body: Awaited<ReturnType<typeof readBody>>
+    try {
+      flow.write(headToSend)
+      body = await readBody(input.clientQueue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
+    } finally {
+      flow.stop()
     }
-    const decision = await input.hooks.hold(
-      {
-        id,
-        direction: 'request',
-        method: requestLine.method,
-        url: target.url,
-        protocol: protocolLabel(requestLine.version),
-        text: requestText,
-        readOnly: requestReadOnly,
-      },
-      input.client,
-    )
-    if (decision.action === 'drop') {
-      input.client.destroy()
-      return 'close'
-    }
-    const bytes =
-      requestReadOnly || decision.text === undefined || decision.text === requestText
-        ? Buffer.concat([headToSend, body.raw ?? Buffer.alloc(0)])
-        : messageFromEditor(decision.text, 'request')
-    if (decision.text && decision.text !== requestText) requestText = decision.text
-    upstream.socket.write(bytes)
+    const formatted = present(requestLine, target.path, parsed.headers, body.decoded, body.truncated)
+    requestText = formatted.text
+    requestReadOnly = formatted.readOnly
+    emitBase({})
     return finishResponse(input, upstream, requestLine.method, parsed.headers, requestLine.version, id, target.url, requestText, started)
   }
 
-  const upstream = await input.ensureUpstream(target.host, target.port)
-  const flow = bindBackpressure(upstream.socket, input.client)
-  let body: Awaited<ReturnType<typeof readBody>>
-  try {
-    flow.write(headToSend)
-    body = await readBody(input.clientQueue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
-  } finally {
-    flow.stop()
+  if (large) {
+    const upstream = await input.ensureUpstream(target.host, target.port)
+    const formatted = present(requestLine, target.path, parsed.headers, Buffer.alloc(0), true)
+    const rewrite = applyMatchReplace(formatted.text, 'request', input.hooks.rules(), false)
+    requestText = rewrite.text
+    requestReadOnly = true
+    emitBase({})
+    const flow = bindBackpressure(upstream.socket, input.client)
+    try {
+      flow.write(rewrite.headerChanged ? headFromEditor(rewrite.text) : headToSend)
+      await readBody(input.clientQueue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
+    } finally {
+      flow.stop()
+    }
+    return finishResponse(input, upstream, requestLine.method, parsed.headers, requestLine.version, id, target.url, requestText, started)
   }
-  const formatted = present(requestLine, target.path, parsed.headers, body.decoded, body.truncated)
-  requestText = formatted.text
-  requestReadOnly = formatted.readOnly
+
+  const body = await readBody(input.clientQueue, mode, null, CAPTURE_LIMIT, BUFFER_LIMIT)
+  const formatted = present(requestLine, target.path, parsed.headers, body.decoded, body.truncated || body.overflow)
+  const rewrite = applyMatchReplace(formatted.text, 'request', input.hooks.rules(), !formatted.readOnly && !body.overflow)
+  requestText = rewrite.text
+  requestReadOnly = formatted.readOnly || body.overflow
   emitBase({})
+  const upstream = await input.ensureUpstream(target.host, target.port)
+  const original = Buffer.concat([headToSend, body.raw ?? Buffer.alloc(0)])
+  if (body.overflow || !holdRequest) {
+    const flow = bindBackpressure(upstream.socket, input.client)
+    try {
+      flow.write(bytesAfterRewrite(rewrite, body.raw, original, 'request'))
+      if (body.overflow) await readBody(input.clientQueue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
+    } finally {
+      flow.stop()
+    }
+    return finishResponse(input, upstream, requestLine.method, parsed.headers, requestLine.version, id, target.url, requestText, started)
+  }
+  const decision = await input.hooks.hold(
+    {
+      id,
+      direction: 'request',
+      method: requestLine.method,
+      url: target.url,
+      protocol: protocolLabel(requestLine.version),
+      text: requestText,
+      readOnly: requestReadOnly,
+    },
+    input.client,
+  )
+  if (decision.action === 'drop') {
+    input.client.destroy()
+    return 'close'
+  }
+  const bytes =
+    requestReadOnly || decision.text === undefined || decision.text === requestText
+      ? bytesAfterRewrite(rewrite, body.raw, original, 'request')
+      : messageFromEditor(decision.text, 'request')
+  if (decision.text && decision.text !== requestText) requestText = decision.text
+  upstream.socket.write(bytes)
   return finishResponse(input, upstream, requestLine.method, parsed.headers, requestLine.version, id, target.url, requestText, started)
 }
 
@@ -275,36 +301,63 @@ async function finishResponse(
       input.hooks.emit(done(id, url, method, requestText, formatted.text, status.status, 0, started, protocolLabel(requestVersion), formatted.readOnly, null))
       return 'tunnel'
     }
-    const intercept = input.hooks.settings().responses && !isLarge(mode)
-    if (!intercept) {
+    const large = isLarge(mode)
+    const holdResponse = shouldHold(input.hooks, 'response', url, large)
+    const responseRules = rulesFor(input.hooks.rules(), 'response')
+    // 本文を書き換えるルールがあるときだけ、応答を溜める。ヘッダだけのルールはストリームのまま当てる。
+    const bodyRule = responseRules.some((rule) => rule.part === 'body') && isRewritableContentType(headerValue(parsed.headers, 'content-type'))
+    const rawHead = Buffer.concat([head, Buffer.from('\r\n\r\n')])
+    if (!holdResponse && !bodyRule) {
+      const headRewrite =
+        responseRules.length > 0
+          ? applyMatchReplace(presentStatus(status, parsed.headers, Buffer.alloc(0), false).text, 'response', input.hooks.rules(), false)
+          : null
       const flow = bindBackpressure(input.client, upstream.socket)
       let body: Awaited<ReturnType<typeof readBody>>
       try {
-        flow.write(Buffer.concat([head, Buffer.from('\r\n\r\n')]))
+        flow.write(headRewrite?.headerChanged ? headFromEditor(headRewrite.text) : rawHead)
         body = await readBody(upstream.queue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
       } finally {
         flow.stop()
       }
       const formatted = presentStatus(status, parsed.headers, body.decoded, body.truncated)
-      input.hooks.emit(done(id, url, method, requestText, formatted.text, status.status, body.total, started, protocolLabel(requestVersion), formatted.readOnly, null))
+      const shown = headRewrite ? applyMatchReplace(formatted.text, 'response', input.hooks.rules(), false).text : formatted.text
+      input.hooks.emit(done(id, url, method, requestText, shown, status.status, body.total, started, protocolLabel(requestVersion), formatted.readOnly, null))
       return closeDecision(requestHeaders, requestVersion, parsed.headers, status.version)
     }
-    const body = await readBody(upstream.queue, mode, null, CAPTURE_LIMIT, BUFFER_LIMIT)
-    if (body.overflow) {
-      const formatted = presentStatus(status, parsed.headers, body.decoded, true)
+    if (large) {
+      const formatted = presentStatus(status, parsed.headers, Buffer.alloc(0), true)
+      const rewrite = applyMatchReplace(formatted.text, 'response', input.hooks.rules(), false)
       const flow = bindBackpressure(input.client, upstream.socket)
-      let restTotal = 0
+      let body: Awaited<ReturnType<typeof readBody>>
       try {
-        flow.write(Buffer.concat([head, Buffer.from('\r\n\r\n'), body.raw ?? Buffer.alloc(0)]))
-        const rest = await readBody(upstream.queue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
-        restTotal = rest.total
+        flow.write(rewrite.headerChanged ? headFromEditor(rewrite.text) : rawHead)
+        body = await readBody(upstream.queue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
       } finally {
         flow.stop()
       }
-      input.hooks.emit(done(id, url, method, requestText, formatted.text, status.status, body.total + restTotal, started, protocolLabel(requestVersion), true, null))
+      input.hooks.emit(done(id, url, method, requestText, rewrite.text, status.status, body.total, started, protocolLabel(requestVersion), true, null))
       return closeDecision(requestHeaders, requestVersion, parsed.headers, status.version)
     }
-    const formatted = presentStatus(status, parsed.headers, body.decoded, body.truncated)
+    const body = await readBody(upstream.queue, mode, null, CAPTURE_LIMIT, BUFFER_LIMIT)
+    const formatted = presentStatus(status, parsed.headers, body.decoded, body.truncated || body.overflow)
+    const rewrite = applyMatchReplace(formatted.text, 'response', input.hooks.rules(), !formatted.readOnly && !body.overflow)
+    const original = Buffer.concat([rawHead, body.raw ?? Buffer.alloc(0)])
+    if (body.overflow || !holdResponse) {
+      const flow = bindBackpressure(input.client, upstream.socket)
+      let restTotal = 0
+      try {
+        flow.write(bytesAfterRewrite(rewrite, body.raw, original, 'response'))
+        if (body.overflow) {
+          const rest = await readBody(upstream.queue, mode, flow.write, CAPTURE_LIMIT, Number.POSITIVE_INFINITY)
+          restTotal = rest.total
+        }
+      } finally {
+        flow.stop()
+      }
+      input.hooks.emit(done(id, url, method, requestText, rewrite.text, status.status, body.total + restTotal, started, protocolLabel(requestVersion), formatted.readOnly || body.overflow, null))
+      return closeDecision(requestHeaders, requestVersion, parsed.headers, status.version)
+    }
     const decision = await input.hooks.hold(
       {
         id,
@@ -312,7 +365,7 @@ async function finishResponse(
         method,
         url,
         protocol: protocolLabel(requestVersion),
-        text: formatted.text,
+        text: rewrite.text,
         readOnly: formatted.readOnly,
       },
       input.client,
@@ -322,28 +375,42 @@ async function finishResponse(
       upstream.socket.destroy()
       return 'close'
     }
+    const responseText = decision.text && decision.text !== rewrite.text ? decision.text : rewrite.text
     const bytes =
-      formatted.readOnly || decision.text === undefined || decision.text === formatted.text
-        ? Buffer.concat([head, Buffer.from('\r\n\r\n'), body.raw ?? Buffer.alloc(0)])
+      formatted.readOnly || decision.text === undefined || decision.text === rewrite.text
+        ? bytesAfterRewrite(rewrite, body.raw, original, 'response')
         : messageFromEditor(decision.text, 'response')
     input.client.write(bytes)
-    input.hooks.emit(
-      done(
-        id,
-        url,
-        method,
-        requestText,
-        decision.text && decision.text !== formatted.text ? decision.text : formatted.text,
-        status.status,
-        body.total,
-        started,
-        protocolLabel(requestVersion),
-        formatted.readOnly,
-        null,
-      ),
-    )
+    input.hooks.emit(done(id, url, method, requestText, responseText, status.status, body.total, started, protocolLabel(requestVersion), formatted.readOnly, null))
     return closeDecision(requestHeaders, requestVersion, parsed.headers, status.version)
   }
+}
+
+function shouldHold(hooks: ProxyHooks, direction: 'request' | 'response', url: string, large: boolean): boolean {
+  if (large) return false
+  const armed = direction === 'request' ? hooks.settings().requests : hooks.settings().responses
+  return armed && hooks.inScope(url)
+}
+
+function activeRules(hooks: ProxyHooks, direction: 'request' | 'response'): boolean {
+  return rulesFor(hooks.rules(), direction).length > 0
+}
+
+function headFromEditor(text: string): Buffer {
+  const message = parseEditorMessage(text)
+  const headers = message.headers.filter((header) => {
+    const name = header.name.toLowerCase()
+    if (name === 'proxy-connection' || name === 'proxy-authorization') return false
+    if (name === 'expect' && header.value.toLowerCase().includes('100-continue')) return false
+    return true
+  })
+  return Buffer.from(`${serializeHead(message.startLine, headers)}\r\n\r\n`, 'latin1')
+}
+
+function bytesAfterRewrite(rewrite: RewriteResult, rawBody: Buffer | null, original: Buffer, kind: 'request' | 'response'): Buffer {
+  if (!rewrite.changed) return original
+  if (rewrite.bodyChanged) return messageFromEditor(rewrite.text, kind)
+  return Buffer.concat([headFromEditor(rewrite.text), rawBody ?? Buffer.alloc(0)])
 }
 
 function present(

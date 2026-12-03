@@ -5,6 +5,7 @@ import tls from 'node:tls'
 import { once } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
 import { createCertificateAuthority, issueHostCertificate } from '../src/proxy/certs.js'
+import { BUFFER_LIMIT } from '../src/proxy/http.js'
 import { startProxy, type ProxyController } from '../src/proxy/server.js'
 import type { InterceptItem } from '../src/shared/types.js'
 
@@ -174,6 +175,180 @@ describe('proxy', () => {
     const result = await proxy.repeat({ url: 'http://127.0.0.1:9/', requestText: 'GARBAGE\nHost: x\n\n' })
     expect(result.ok).toBe(false)
     expect(result.error).toContain('bad request line')
+  })
+
+  it('rewrites a request header before forwarding and leaves the body untouched', async () => {
+    const seen = await rawServer()
+    const proxy = await listen()
+    proxy.setTools({
+      scope: { enabled: false, rules: [] },
+      rules: [{ enabled: true, direction: 'request', part: 'header', match: 'User-Agent: curl', replace: 'User-Agent: ytProxy' }],
+    })
+    const response = await sendRaw(
+      proxy.port,
+      `GET http://127.0.0.1:${seen.port}/x HTTP/1.1\r\nHost: 127.0.0.1:${seen.port}\r\nUser-Agent: curl\r\n\r\n`,
+    )
+    expect(response).toContain('200')
+    expect(seen.bytes.toString('latin1')).toContain('User-Agent: ytProxy')
+    expect(seen.bytes.toString('latin1')).not.toContain('User-Agent: curl')
+  })
+
+  it('streams a response while applying a header rule, even if a body rule exists', async () => {
+    const sockets = new Set<net.Socket>()
+    const server = net.createServer((socket) => {
+      sockets.add(socket)
+      socket.on('error', () => {})
+      socket.once('data', () => {
+        socket.write('HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nX-A: one\r\n\r\n5\r\nhello\r\n')
+      })
+    })
+    await listenServer(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    open.push({
+      close: () =>
+        new Promise((resolve) => {
+          server.close(() => resolve())
+          for (const socket of sockets) socket.destroy()
+        }),
+    })
+    const proxy = await listen()
+    proxy.setTools({
+      scope: { enabled: false, rules: [] },
+      rules: [
+        { enabled: true, direction: 'response', part: 'header', match: 'X-A: one', replace: 'X-A: two' },
+        { enabled: true, direction: 'response', part: 'body', match: 'hello', replace: 'bye' },
+      ],
+    })
+    const client = net.connect(proxy.port, '127.0.0.1')
+    client.write(`GET http://127.0.0.1:${address.port}/s HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\n\r\n`)
+    let received = ''
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`stream was buffered: ${received}`)), 3000)
+      client.on('data', (chunk) => {
+        received += chunk.toString('latin1')
+        if (received.includes('hello')) {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+    })
+    client.destroy()
+    expect(received).toContain('X-A: two')
+    expect(received).toContain('hello')
+  })
+
+  it('streams a non-text HTTP/2 response past the buffer limit when a body rule exists', async () => {
+    const issued = issueHostCertificate(ca, '127.0.0.1')
+    const marker = Buffer.from('ENDMARK!!')
+    const total = BUFFER_LIMIT + 256 * 1024
+    const server = http2.createSecureServer({ key: issued.keyPem, cert: issued.certPem })
+    server.on('stream', (stream) => {
+      stream.on('error', () => {})
+      stream.respond({ ':status': 200, 'content-type': 'application/octet-stream', 'x-a': 'one' })
+      const chunk = Buffer.alloc(64 * 1024, 7)
+      let sent = 0
+      const writeMore = () => {
+        while (sent < total - marker.length) {
+          const size = Math.min(chunk.length, total - marker.length - sent)
+          const piece = size === chunk.length ? chunk : chunk.subarray(0, size)
+          sent += size
+          if (!stream.write(piece)) {
+            stream.once('drain', writeMore)
+            return
+          }
+        }
+        stream.end(marker)
+      }
+      writeMore()
+    })
+    await listenServer(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    open.push({ close: () => new Promise((resolve) => server.close(() => resolve())) })
+    const proxy = await listen()
+    proxy.setTools({
+      scope: { enabled: false, rules: [] },
+      rules: [
+        { enabled: true, direction: 'response', part: 'header', match: 'x-a: one', replace: 'x-a: two' },
+        { enabled: true, direction: 'response', part: 'body', match: 'hello', replace: 'bye' },
+      ],
+    })
+    const socket = await connectTunnel(proxy.port, address.port, ['h2'])
+    const client = http2.connect(`https://127.0.0.1:${address.port}`, { createConnection: () => socket })
+    const req = client.request({
+      ':method': 'GET',
+      ':path': '/bin',
+      ':scheme': 'https',
+      ':authority': `127.0.0.1:${address.port}`,
+    })
+    const chunks: Buffer[] = []
+    let headers: http2.IncomingHttpHeaders | undefined
+    const done = new Promise<void>((resolve, reject) => {
+      req.on('response', (value) => {
+        headers = value
+      })
+      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      req.on('end', () => resolve())
+      req.on('error', reject)
+    })
+    req.end()
+    await done
+    client.close()
+    const body = Buffer.concat(chunks)
+    expect(String(headers?.['x-a'])).toBe('two')
+    expect(body.length).toBe(total)
+    expect(body.subarray(-marker.length).equals(marker)).toBe(true)
+  }, 20000)
+
+  it('does not intercept a request outside the enabled scope', async () => {
+    const seen = await rawServer()
+    const proxy = await listen()
+    proxy.setIntercept({ requests: true, responses: false })
+    proxy.setTools({
+      scope: { enabled: true, rules: [{ enabled: true, host: '^example\\.com$', path: '' }] },
+      rules: [],
+    })
+    let held = false
+    proxy.on((event) => {
+      if (event.type === 'intercept') held = true
+    })
+    const response = await sendRaw(
+      proxy.port,
+      `GET http://127.0.0.1:${seen.port}/x HTTP/1.1\r\nHost: 127.0.0.1:${seen.port}\r\n\r\n`,
+    )
+    expect(response).toContain('200')
+    expect(held).toBe(false)
+    expect(seen.bytes.length).toBeGreaterThan(0)
+  })
+
+  it('refuses an Intruder send outside the scope and still allows Repeater', async () => {
+    const server = http.createServer((_req, res) => {
+      res.end('pong')
+    })
+    await listenServer(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    open.push({ close: () => new Promise((resolve) => server.close(() => resolve())) })
+    const proxy = await listen()
+    proxy.setTools({
+      scope: { enabled: true, rules: [{ enabled: true, host: '^example\\.com$', path: '' }] },
+      rules: [],
+    })
+    const blocked = await proxy.repeat({
+      url: `http://127.0.0.1:${address.port}/`,
+      requestText: `GET / HTTP/1.1\nHost: 127.0.0.1:${address.port}\n\n`,
+      source: 'intruder',
+    })
+    expect(blocked.ok).toBe(false)
+    expect(blocked.error).toContain('Scope')
+    const repeated = await proxy.repeat({
+      url: `http://127.0.0.1:${address.port}/`,
+      requestText: `GET / HTTP/1.1\nHost: 127.0.0.1:${address.port}\n\n`,
+      source: 'repeater',
+    })
+    expect(repeated.ok).toBe(true)
+    expect(repeated.responseText).toContain('pong')
   })
 
   it('forwards a response that carries both transfer-encoding and content-length', async () => {

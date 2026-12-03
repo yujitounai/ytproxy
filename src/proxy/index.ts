@@ -1,6 +1,8 @@
+import type { MatchReplaceRule } from '../shared/match-replace.js'
+import type { ScopeSettings } from '../shared/scope.js'
+import type { RepeatResult } from '../shared/types.js'
 import type { CertificateAuthority } from './certs.js'
 import { startProxy, type ProxyController } from './server.js'
-import type { RepeatResult } from '../shared/types.js'
 
 type ParentPort = {
   on(event: 'message', listener: (event: { data?: unknown } | unknown) => void): void
@@ -11,6 +13,7 @@ type Inbound =
   | { type: 'start'; host?: string; port?: number; ca: CertificateAuthority; rejectUnauthorized?: boolean }
   | { type: 'rebind'; host: string; port: number; rejectUnauthorized: boolean }
   | { type: 'intercept'; requests: boolean; responses: boolean }
+  | { type: 'tools'; scope: ScopeSettings; rules: MatchReplaceRule[] }
   | { type: 'decide'; id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text?: string }
   | { type: 'release'; token: number; overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }> }
   | { type: 'repeat'; token: number; url: string; requestText: string; source?: 'repeater' | 'intruder' }
@@ -51,6 +54,9 @@ async function handle(message: Inbound): Promise<void> {
     }
     if (!proxy) return
     if (message.type === 'intercept') proxy.setIntercept({ requests: message.requests, responses: message.responses })
+    if (message.type === 'tools' && message.scope && Array.isArray(message.rules)) {
+      proxy.setTools({ scope: message.scope, rules: message.rules })
+    }
     if (message.type === 'decide') proxy.decide(message.id, message.direction, message.action, message.text)
     if (message.type === 'release') {
       const keys = proxy.release(message.overrides)

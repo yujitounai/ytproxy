@@ -7,7 +7,9 @@
 ## できること
 
 - HTTP/1.1 と HTTP/2 の中継。上流が ALPN で選んだプロトコルだけを、クライアント側にも使います。HTTP/1 と HTTP/2 の変換はしません。
-- HTTP history。通信はテンポラリの SQLite に新しい順で残し、件数の上限はありません。同じ通信の更新は 1 件にまとまります。終了するとファイルごと消えます。
+- HTTP history。通信はテンポラリの SQLite に新しい順で残し、件数の上限はありません。メソッド、ステータス、拡張子、MIME、本文の検索で絞り込めます。同じ通信の更新は 1 件にまとまります。終了するとファイルごと消えます。
+- Scope。ホストとパスの正規表現で対象を決め、履歴の表示、Intercept、Intruder の送信先に使います。
+- Match & Replace。リクエストとレスポンスのヘッダや本文を、Intercept の前に正規表現で置換します。
 - Intercept。リクエストとレスポンスを別々に止め、Forward または Drop できます。初期状態はオフです。
 - Repeater。履歴から送るか、自分で書いたリクエストを直接送れます。
 - Intruder。リクエストの中で `§` で囲んだ位置に、自分で用意したペイロードを Sniper、Battering ram、Pitchfork、Cluster bomb で送ります。1 回の攻撃は 5000 件までです。
@@ -17,7 +19,7 @@
 
 ## まだないもの
 
-スキャナ、Collaborator、プラグイン、クローラ、レポート、Decoder、Comparer、Target、WebSocket の履歴、Match and Replace は入っていません。ペイロードの自動生成もありません。
+スキャナ、Collaborator、プラグイン、クローラ、レポート、Decoder、Comparer、Target、WebSocket の履歴は入っていません。ペイロードの自動生成もありません。
 
 ## 起動
 
