@@ -141,7 +141,9 @@ body:has(.browser-chrome) { overflow: hidden; background: transparent; }
 .intruder { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .intruder .request-editor { flex: 1; min-height: 120px; margin: 0 12px; width: auto; }
 .payloads { display: flex; flex-direction: column; gap: 8px; max-height: 34%; overflow: auto; padding: 8px 12px 12px; }
-.payloads label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #aaa; }
+.payload-set { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #aaa; }
+.payload-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.payload-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .payloads textarea { min-height: 72px; flex: none; }
 .threads { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #aaa; }
 .threads input { flex: none; width: 64px; }

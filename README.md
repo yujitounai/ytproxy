@@ -12,7 +12,7 @@
 - Match & Replace。リクエストとレスポンスのヘッダや本文を、Intercept の前に正規表現で置換します。
 - Intercept。リクエストとレスポンスを別々に止め、Forward または Drop できます。初期状態はオフです。
 - Repeater。履歴から送るか、自分で書いたリクエストを直接送れます。
-- Intruder。リクエストの中で `§` で囲んだ位置に、自分で用意したペイロードを Sniper、Battering ram、Pitchfork、Cluster bomb で送ります。1 回の攻撃は 5000 件までです。
+- Intruder。リクエストの中で `§` で囲んだ位置に、自分で用意したペイロードを Sniper、Battering ram、Pitchfork、Cluster bomb で送ります。リストはテキストファイルから 1 行 1 件で読み込めます。1 回の攻撃は 5000 件までです。
 - Open Browser。プロキシ経由の専用 Chromium です。タブ、戻る、進む、再読み込み、URL、DevTools、保存データの消去があります。
 
 専用ブラウザは QUIC を無効にしています。HTTP/3 のサイトは TCP の HTTP/2 に落ちます。HTTP/2 自体は無効にしません。

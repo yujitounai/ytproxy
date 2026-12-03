@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react'
-import { attackPlan, payloadLines, positionCount, type AttackType } from '@shared/intruder'
+import { useRef, useState, type ChangeEvent } from 'react'
+import { attackPlan, PAYLOAD_FILE_LIMIT, payloadLines, payloadTextFromBytes, positionCount, type AttackType } from '@shared/intruder'
 import { urlInScope, type ScopeSettings } from '@shared/scope'
 import { MessagePane } from './MessagePane'
 
@@ -29,6 +29,7 @@ export function IntruderView(props: {
   const [threads, setThreads] = useState('5')
   const [delay, setDelay] = useState('0')
   const [payloads, setPayloads] = useState<string[]>([''])
+  const [payloadFiles, setPayloadFiles] = useState<string[]>([])
   const [rows, setRows] = useState<AttackRow[]>([])
   const [selected, setSelected] = useState(0)
   const [running, setRunning] = useState(false)
@@ -36,6 +37,8 @@ export function IntruderView(props: {
   const [scrollTop, setScrollTop] = useState(0)
   const [viewHeight, setViewHeight] = useState(240)
   const requestRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const fileIndexRef = useRef(0)
   const stopRef = useRef(false)
   const runRef = useRef(0)
   const positions = positionCount(props.requestText)
@@ -134,6 +137,45 @@ export function IntruderView(props: {
     stopRef.current = true
   }
 
+  function openPayloadFile(index: number) {
+    fileIndexRef.current = index
+    const input = fileInputRef.current
+    if (!input) return
+    input.value = ''
+    input.click()
+  }
+
+  async function onPayloadFile(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    const index = fileIndexRef.current
+    if (file.size > PAYLOAD_FILE_LIMIT) {
+      setNotice('ペイロードファイルは 1MB までです')
+      return
+    }
+    const parsed = payloadTextFromBytes(new Uint8Array(await file.arrayBuffer()))
+    if (!parsed.ok) {
+      setNotice(parsed.error)
+      return
+    }
+    if (payloadLines(parsed.text).length === 0) {
+      setNotice('ファイルにペイロードがありません')
+      return
+    }
+    setPayloads((current) => {
+      const next = current.slice()
+      next[index] = parsed.text
+      return next
+    })
+    setPayloadFiles((current) => {
+      const next = current.slice()
+      next[index] = file.name
+      return next
+    })
+    setNotice(`${file.name} を読み込みました`)
+  }
+
   return (
     <div className="intruder">
       <div className="panel-head">
@@ -199,23 +241,37 @@ export function IntruderView(props: {
           />
           <div className="payloads">
             {Array.from({ length: setsNeeded }, (_, index) => (
-              <label key={index}>
-                Payload set {index + 1}
+              <div className="payload-set" key={index}>
+                <div className="payload-head">
+                  <span>Payload set {index + 1}</span>
+                  <button type="button" disabled={running} onClick={() => openPayloadFile(index)}>
+                    Load file
+                  </button>
+                  <span className="muted">{payloadLines(payloads[index] ?? '').length} payloads</span>
+                  {payloadFiles[index] ? <span className="muted payload-file">{payloadFiles[index]}</span> : null}
+                </div>
                 <textarea
                   spellCheck={false}
                   value={payloads[index] ?? ''}
                   disabled={running}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    const value = event.target.value
                     setPayloads((current) => {
                       const next = current.slice()
-                      next[index] = event.target.value
+                      next[index] = value
                       return next
                     })
-                  }
+                    setPayloadFiles((current) => {
+                      if (!current[index]) return current
+                      const next = current.slice()
+                      next[index] = ''
+                      return next
+                    })
+                  }}
                 />
-                <span className="muted">{payloadLines(payloads[index] ?? '').length} payloads</span>
-              </label>
+              </div>
             ))}
+            <input ref={fileInputRef} type="file" hidden onChange={(event) => void onPayloadFile(event)} />
           </div>
         </section>
         <section className="editor">

@@ -1,4 +1,5 @@
 export const ATTACK_LIMIT = 5000
+export const PAYLOAD_FILE_LIMIT = 1024 * 1024
 export const POSITION_MARK = '§'
 
 export type AttackType = 'sniper' | 'battering-ram' | 'pitchfork' | 'cluster-bomb'
@@ -15,6 +16,21 @@ export function positionCount(requestText: string): number {
   const marks = requestText.split(POSITION_MARK).length - 1
   if (marks % 2 !== 0) return 0
   return marks / 2
+}
+
+export function payloadTextFromBytes(bytes: Uint8Array): { ok: true; text: string } | { ok: false; error: string } {
+  if (bytes.byteLength > PAYLOAD_FILE_LIMIT) return { ok: false, error: 'ペイロードファイルは 1MB までです' }
+  for (const byte of bytes) {
+    if (byte === 0) return { ok: false, error: 'テキストファイルを選んでください' }
+  }
+  let text: string
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+  } catch {
+    return { ok: false, error: 'UTF-8 のテキストファイルを選んでください' }
+  }
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
+  return { ok: true, text: text.replace(/\r\n/g, '\n').replace(/\r/g, '\n') }
 }
 
 export function payloadLines(text: string): string[] {

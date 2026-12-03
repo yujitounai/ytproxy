@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ATTACK_LIMIT, attackPlan, positionCount } from '../src/shared/intruder.js'
+import { ATTACK_LIMIT, attackPlan, PAYLOAD_FILE_LIMIT, payloadLines, payloadTextFromBytes, positionCount } from '../src/shared/intruder.js'
 
 const request = 'GET /§id§ HTTP/1.1\nX-Token: §tok§\n\n'
 
@@ -48,5 +48,14 @@ describe('intruder positions', () => {
     expect(attackPlan(request, 'cluster-bomb', ['only-one'])).toMatchObject({ ok: false })
     const wide = `${'x\n'.repeat(ATTACK_LIMIT)}`
     expect(attackPlan('GET /§a§/§b§ HTTP/1.1\n\n', 'cluster-bomb', [wide, '1\n2'])).toMatchObject({ ok: false })
+  })
+
+  it('reads a payload file as utf-8 lines and rejects binary or oversized input', () => {
+    const text = payloadTextFromBytes(new Uint8Array([0xef, 0xbb, 0xbf, 0x41, 0x0d, 0x0a, 0x42]))
+    expect(text).toEqual({ ok: true, text: 'A\nB' })
+    if (text.ok) expect(payloadLines(text.text)).toEqual(['A', 'B'])
+    expect(payloadTextFromBytes(new Uint8Array([0x41, 0x00, 0x42])).ok).toBe(false)
+    expect(payloadTextFromBytes(new Uint8Array([0xff])).ok).toBe(false)
+    expect(payloadTextFromBytes(new Uint8Array(PAYLOAD_FILE_LIMIT + 1)).ok).toBe(false)
   })
 })
