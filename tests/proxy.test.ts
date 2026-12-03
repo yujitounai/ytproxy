@@ -170,6 +170,44 @@ describe('proxy', () => {
     expect(result.responseText).toContain('pong')
   })
 
+  it('sends HTTP/1.1 when the Repeater request line says so, even if the origin supports HTTP/2', async () => {
+    const issued = issueHostCertificate(ca, '127.0.0.1')
+    const seen: string[] = []
+    const server = http2.createSecureServer({ key: issued.keyPem, cert: issued.certPem, allowHTTP1: true })
+    server.on('request', (req, res) => {
+      seen.push(req.httpVersion)
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      res.end(req.httpVersion)
+    })
+    await listenServer(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    open.push({ close: () => new Promise((resolve) => server.close(() => resolve())) })
+    const proxy = await listen()
+    const url = `https://127.0.0.1:${address.port}/switch`
+    const h2 = await proxy.repeat({
+      url,
+      requestText: `GET /switch HTTP/2\nHost: 127.0.0.1:${address.port}\n\n`,
+    })
+    expect(h2.ok).toBe(true)
+    expect(h2.protocol).toBe('HTTP/2')
+    expect(h2.responseText).toContain('HTTP/2 200')
+    const h1 = await proxy.repeat({
+      url,
+      requestText: `GET /switch HTTP/1.1\nHost: 127.0.0.1:${address.port}\n\n`,
+    })
+    expect(h1.ok).toBe(true)
+    expect(h1.responseText.startsWith('HTTP/1.1')).toBe(true)
+    expect(h1.protocol).toBe('HTTP/1.1')
+    expect(seen).toEqual(['2.0', '1.1'])
+    const cleartext = await proxy.repeat({
+      url: 'http://127.0.0.1:9/x',
+      requestText: 'GET /x HTTP/2\nHost: 127.0.0.1\n\n',
+    })
+    expect(cleartext.ok).toBe(false)
+    expect(cleartext.error).toContain('平文')
+  })
+
   it('returns an error instead of throwing for a malformed Repeater request line', async () => {
     const proxy = await listen()
     const result = await proxy.repeat({ url: 'http://127.0.0.1:9/', requestText: 'GARBAGE\nHost: x\n\n' })

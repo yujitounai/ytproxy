@@ -274,8 +274,9 @@ async function repeatRequest(
   if (typeof input.requestText !== 'string') {
     return { ok: false, protocol: '', status: null, responseText: '', error: 'リクエストが不正です', durationMs: 0 }
   }
+  let wire: 'h1' | 'h2'
   try {
-    splitRequestLine((input.requestText.split('\n', 1)[0] ?? '').trim())
+    wire = repeatWireVersion(input.requestText)
   } catch (error) {
     const message = error instanceof Error ? error.message : 'リクエスト行が不正です'
     context.emit({ type: 'exchange', detail: exchangeError(id, '', target.toString(), message, started, source, input.requestText) })
@@ -284,9 +285,14 @@ async function repeatRequest(
   const secure = target.protocol === 'https:'
   const port = Number(target.port || (secure ? 443 : 80))
   const host = target.hostname
+  if (!secure && wire === 'h2') {
+    const message = '平文では HTTP/2 を送れません'
+    context.emit({ type: 'exchange', detail: exchangeError(id, requestMethod(input.requestText), target.toString(), message, started, source, input.requestText) })
+    return { ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: Date.now() - started }
+  }
   try {
     const outcome = secure
-      ? await repeatSecure(host, port, input.requestText, context.rejectUnauthorized)
+      ? await repeatSecure(host, port, input.requestText, context.rejectUnauthorized, wire)
       : await repeatPlain(host, port, input.requestText)
     context.emit({
       type: 'exchange',
@@ -336,11 +342,15 @@ async function repeatPlain(host: string, port: number, requestText: string) {
   }
 }
 
-async function repeatSecure(host: string, port: number, requestText: string, rejectUnauthorized: boolean) {
-  const socket = await openTls(host, port, rejectUnauthorized)
+async function repeatSecure(host: string, port: number, requestText: string, rejectUnauthorized: boolean, wire: 'h1' | 'h2') {
+  // リクエスト行の版を優先する。相手が h2 に対応していても、HTTP/1.1 と書いてあれば 1.1 で送る。
+  const socket = await openTls(host, port, rejectUnauthorized, wire === 'h2' ? ['h2'] : ['http/1.1'])
   socket.setTimeout(REPEAT_IDLE_MS, () => socket.destroy(new Error('response timeout')))
   try {
-    if (socket.alpnProtocol === 'h2') return await repeatHttp2(socket, host, port, requestText)
+    if (wire === 'h2') {
+      if (socket.alpnProtocol !== 'h2') throw new Error('相手は HTTP/2 を話しません')
+      return await repeatHttp2(socket, host, port, requestText)
+    }
     socket.write(messageFromEditor(requestText, 'request'))
     const queue = new ByteQueue(socket)
     try {
@@ -416,7 +426,7 @@ async function readBufferedResponse(queue: ByteQueue, method: string, protocol: 
       decoded.text,
       decoded.note,
     )
-    return { protocol, status: status.status, responseText: formatted.text, length: body.total }
+    return { protocol: status.version || protocol, status: status.status, responseText: formatted.text, length: body.total }
   }
 }
 
@@ -474,12 +484,19 @@ function openTcp(host: string, port: number): Promise<net.Socket> {
   })
 }
 
-function openTls(host: string, port: number, rejectUnauthorized: boolean): Promise<tls.TLSSocket> {
+function repeatWireVersion(requestText: string): 'h1' | 'h2' {
+  const version = splitRequestLine((requestText.split('\n', 1)[0] ?? '').trim()).version.toUpperCase()
+  if (version === 'HTTP/2' || version === 'HTTP/2.0') return 'h2'
+  if (version === 'HTTP/1.1' || version === 'HTTP/1.0') return 'h1'
+  throw new Error('HTTP/1.0、HTTP/1.1、HTTP/2 だけ送れます')
+}
+
+function openTls(host: string, port: number, rejectUnauthorized: boolean, alpn: string[] = ['h2', 'http/1.1']): Promise<tls.TLSSocket> {
   return new Promise((resolve, reject) => {
     const options: tls.ConnectionOptions = {
       host,
       port,
-      ALPNProtocols: ['h2', 'http/1.1'],
+      ALPNProtocols: alpn,
       rejectUnauthorized,
     }
     if (!net.isIP(host)) options.servername = host
