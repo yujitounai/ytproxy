@@ -86,4 +86,17 @@ describe('session log', () => {
     expect(existsSync(session.filePath)).toBe(false)
     expect(existsSync(`${session.filePath}-wal`)).toBe(false)
   })
+
+  it('keeps websocket messages with the handshake and drops them on clear', () => {
+    const session = openSessionLog(join(scratch(), 'session.sqlite3'))
+    session.upsert(item(3, { protocol: 'WebSocket', status: 101, url: 'ws://127.0.0.1/chat' }))
+    const first = session.addWebSocket(3, { direction: 'client', kind: 'text', text: 'hello', length: 5, truncated: false })
+    const second = session.addWebSocket(3, { direction: 'server', kind: 'text', text: 'echo:hello', length: 10, truncated: false })
+    expect(session.webSocketMessages(3).map((entry) => entry.text)).toEqual(['hello', 'echo:hello'])
+    expect(first?.id).toBeLessThan(second?.id ?? 0)
+    session.clear()
+    expect(session.webSocketMessages(3)).toEqual([])
+    expect(session.summaries()).toEqual([])
+    session.close()
+  })
 })

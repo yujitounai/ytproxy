@@ -2,6 +2,7 @@ import http2, { type ClientHttp2Stream, type IncomingHttpHeaders, type OutgoingH
 import type { TLSSocket } from 'node:tls'
 import { applyMatchReplace, rulesFor, type RewriteResult } from '../shared/match-replace.js'
 import type { ExchangeDetail } from '../shared/types.js'
+import { relayWebSocket } from './ws.js'
 import {
   BUFFER_LIMIT,
   CAPTURE_LIMIT,
@@ -22,25 +23,41 @@ export function serveHttp2(clientSocket: TLSSocket, upstreamSocket: TLSSocket, h
     settings: { enablePush: false },
   })
   upstream.on('error', () => {})
-  const server = http2.createServer()
-  server.on('error', () => {})
-  server.on('stream', (stream, headers) => {
-    void handleStream(stream, headers, upstream, host, port, hooks).catch((error: unknown) => {
-      if (stream.closed || stream.destroyed) return
-      try {
-        stream.respond({ ':status': 502, 'content-type': 'text/plain; charset=utf-8' })
-        stream.end(error instanceof Error ? error.message : 'proxy error')
-      } catch {
-        stream.destroy()
-      }
-    })
+  let server: ReturnType<typeof http2.createServer> | null = null
+  // connect の時点では SETTINGS_ENABLE_CONNECT_PROTOCOL がまだ反映されていない。
+  const settingsReady = new Promise<void>((resolve) => {
+    upstream.once('remoteSettings', () => resolve())
   })
-  server.emit('connection', clientSocket)
-  // A server TLSSocket keeps secureConnecting set and never emits the client
-  // event secureConnect. Node's HTTP/2 session waits for that event, so the
-  // preface sits unread unless we release it here.
-  const connecting = clientSocket as TLSSocket & { secureConnecting?: boolean }
-  if (connecting.secureConnecting) connecting.emit('secureConnect')
+  const startServer = () => {
+    if (server) return
+    // 上流が extended CONNECT を告知したときだけ、ブラウザにも告知する。
+    // 告知しない相手へブラウザが WebSocket を乗せるのを防ぐ。
+    const settings: http2.Settings = { enablePush: false }
+    if (upstream.remoteSettings.enableConnectProtocol) settings.enableConnectProtocol = true
+    server = http2.createServer({ settings })
+    server.on('error', () => {})
+    server.on('stream', (stream, headers) => {
+      void handleStream(stream, headers, upstream, host, port, hooks).catch((error: unknown) => {
+        if (stream.closed || stream.destroyed || stream.headersSent) {
+          stream.destroy()
+          return
+        }
+        try {
+          stream.respond({ ':status': 502, 'content-type': 'text/plain; charset=utf-8' })
+          stream.end(error instanceof Error ? error.message : 'proxy error')
+        } catch {
+          stream.destroy()
+        }
+      })
+    })
+    server.emit('connection', clientSocket)
+    // A server TLSSocket keeps secureConnecting set and never emits the client
+    // event secureConnect. Node's HTTP/2 session waits for that event, so the
+    // preface sits unread unless we release it here.
+    const connecting = clientSocket as TLSSocket & { secureConnecting?: boolean }
+    if (connecting.secureConnecting) connecting.emit('secureConnect')
+  }
+  void settingsReady.then(startServer)
 
   return new Promise((resolve) => {
     let settled = false
@@ -48,11 +65,14 @@ export function serveHttp2(clientSocket: TLSSocket, upstreamSocket: TLSSocket, h
       if (settled) return
       settled = true
       if (!upstream.closed) upstream.close()
-      server.close()
+      server?.close()
       resolve()
     }
     clientSocket.on('close', finish)
     upstreamSocket.on('close', finish)
+    upstream.on('error', () => {
+      if (!server) clientSocket.destroy()
+    })
   })
 }
 
@@ -71,6 +91,10 @@ async function handleStream(
   const url = `${scheme}://${authority}${pathValue.startsWith('/') ? pathValue : `/${pathValue}`}`
   const id = hooks.nextId()
   const started = Date.now()
+  if (method.toUpperCase() === 'CONNECT' && String(headers[':protocol'] ?? '').toLowerCase() === 'websocket') {
+    await proxyWebSocket(clientStream, headers, upstream, hooks, id, started)
+    return
+  }
   const declared = Number(headers['content-length'] ?? 0)
   const largeRequest = Number.isFinite(declared) && declared > BUFFER_LIMIT
   const holdRequest = hooks.settings().requests && !largeRequest && hooks.inScope(url)
@@ -438,6 +462,114 @@ function collectResponse(req: ClientHttp2Stream, max: number) {
   }
 }
 
+async function proxyWebSocket(
+  clientStream: ServerHttp2Stream,
+  headers: IncomingHttpHeaders,
+  upstream: ReturnType<typeof http2.connect>,
+  hooks: ProxyHooks,
+  id: number,
+  started: number,
+): Promise<void> {
+  const pathValue = String(headers[':path'] ?? '/')
+  const path = pathValue.startsWith('/') ? pathValue : `/${pathValue}`
+  const scheme = headers[':scheme'] === 'http' ? 'http' : 'https'
+  const authority = String(headers[':authority'] ?? '')
+  const url = `${scheme === 'http' ? 'ws' : 'wss'}://${authority}${path}`
+  await whenReady(upstream)
+  const req = upstream.request(websocketHeaders(headers))
+  req.on('error', () => {})
+  clientStream.on('error', () => {})
+  let responseHeaders: IncomingHttpHeaders
+  try {
+    responseHeaders = await websocketResponse(req, clientStream)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'websocket handshake failed'
+    const presented = presentRequest(headers, Buffer.alloc(0), false)
+    emit(hooks, id, 'GET', url, null, null, started, presented.text, '', false, message, 'WebSocket')
+    throw error
+  }
+  const status = Number(responseHeaders[':status'] ?? 502)
+  const outgoing = sanitizeResponse(responseHeaders)
+  outgoing[':status'] = status
+  if (!clientStream.closed && !clientStream.destroyed) clientStream.respond(outgoing)
+  const requestText = formatMessage(`GET ${path} HTTP/2`, handshakeFields(headers), '', null).text
+  const responseText = formatMessage(`HTTP/2 ${status} ${reasonPhrase(status)}`.trim(), fieldsFrom(responseHeaders), '', null).text
+  emit(hooks, id, 'GET', url, status, 0, started, requestText, responseText, false, null, 'WebSocket')
+  if (status !== 200) {
+    clientStream.end()
+    req.close()
+    return
+  }
+  await relayWebSocket(clientStream, req, (direction, frame) => {
+    try {
+      hooks.socketMessage(id, { direction, ...frame })
+    } catch (error) {
+      console.error('[webproxy]', error)
+    }
+  })
+}
+
+function websocketHeaders(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
+  const out: OutgoingHttpHeaders = {
+    ':method': 'CONNECT',
+    ':protocol': 'websocket',
+    ':scheme': headers[':scheme'] === 'http' ? 'http' : 'https',
+    ':path': String(headers[':path'] ?? '/'),
+    ':authority': String(headers[':authority'] ?? ''),
+  }
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined || name.startsWith(':')) continue
+    const lower = name.toLowerCase()
+    if (['host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'content-length'].includes(lower)) continue
+    out[name] = value
+  }
+  return out
+}
+
+function handshakeFields(headers: IncomingHttpHeaders): HeaderField[] {
+  const fields = fieldsFrom(headers)
+  if (headers[':authority'] && !fields.some((field) => field.name.toLowerCase() === 'host')) {
+    fields.unshift({ name: 'Host', value: String(headers[':authority']) })
+  }
+  return fields
+}
+
+function whenReady(session: ReturnType<typeof http2.connect>): Promise<void> {
+  if (!session.connecting) return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const fail = (error: Error) => {
+      session.off('connect', done)
+      reject(error)
+    }
+    const done = () => {
+      session.off('error', fail)
+      resolve()
+    }
+    session.once('connect', done)
+    session.once('error', fail)
+  })
+}
+
+function websocketResponse(req: ClientHttp2Stream, clientStream: ServerHttp2Stream): Promise<IncomingHttpHeaders> {
+  return new Promise((resolve, reject) => {
+    const finish = (error?: Error, headers?: IncomingHttpHeaders) => {
+      req.off('response', onResponse)
+      req.off('error', onError)
+      clientStream.off('error', onError)
+      clientStream.off('close', onClose)
+      if (error) reject(error)
+      else if (headers) resolve(headers)
+    }
+    const onResponse = (headers: IncomingHttpHeaders) => finish(undefined, headers)
+    const onError = (error: Error) => finish(error)
+    const onClose = () => finish(new Error('websocket handshake closed'))
+    req.on('response', onResponse)
+    req.on('error', onError)
+    clientStream.on('error', onError)
+    clientStream.on('close', onClose)
+  })
+}
+
 function emit(
   hooks: ProxyHooks,
   id: number,
@@ -450,6 +582,7 @@ function emit(
   responseText: string,
   readOnly: boolean,
   error: string | null,
+  protocol = 'HTTP/2',
 ): void {
   const detail: ExchangeDetail = {
     id,
@@ -459,7 +592,7 @@ function emit(
     status,
     length,
     durationMs: status === null ? null : Date.now() - started,
-    protocol: 'HTTP/2',
+    protocol,
     error,
     requestText,
     responseText,

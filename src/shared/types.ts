@@ -66,10 +66,24 @@ export type InterceptItem = {
   readOnly: boolean
 }
 
+export type WebSocketKind = 'text' | 'binary' | 'close' | 'ping' | 'pong'
+
+export type WebSocketBody = {
+  kind: WebSocketKind
+  text: string
+  length: number
+  truncated: boolean
+}
+
+export type WebSocketFrame = WebSocketBody & { direction: 'client' | 'server' }
+
+export type WebSocketLog = WebSocketFrame & { id: number }
+
 export type ProxyEvent =
   | { type: 'exchange'; detail: ExchangeDetail }
   | { type: 'intercept'; item: InterceptItem }
   | { type: 'intercept-cancel'; id: number; direction: 'request' | 'response' }
+  | { type: 'websocket'; exchangeId: number; message: WebSocketFrame }
 
 export type InterceptSettings = {
   requests: boolean
@@ -111,6 +125,7 @@ export type UiEvent =
   | { type: 'intercept-sync'; items: InterceptItem[] }
   | { type: 'history-clear' }
   | { type: 'browser-tabs'; tabs: BrowserTab[] }
+  | { type: 'websocket'; exchangeId: number; message: WebSocketLog }
 
 export type BrowserCommand =
   | { type: 'back' }

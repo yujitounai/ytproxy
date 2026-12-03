@@ -46,6 +46,11 @@ button.danger { background: #6b2a2a; border-color: #a34a4a; }
 .banner { margin: 0; padding: 8px 12px; background: #6b2a2a; }
 .split { display: grid; grid-template-columns: 42% 1fr; min-height: 0; flex: 1; }
 .history, .editor { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.ws-log { flex: 0 1 auto; max-height: 34%; overflow: auto; border-bottom: 1px solid #2c2c2c; background: #141414; }
+.ws-row { display: flex; gap: 8px; padding: 3px 12px; font-size: 12px; line-height: 1.45; border-bottom: 1px solid #222; }
+.ws-dir { width: 14px; flex: none; color: #d08a3a; }
+.ws-kind { width: 52px; flex: none; color: #888; }
+.ws-body { min-width: 0; white-space: pre-wrap; word-break: break-word; }
 .history { border-right: 1px solid #2c2c2c; }
 .panel-head { padding: 8px 12px; gap: 8px; }
 .panel-head h2 { margin: 0; font-size: 14px; font-weight: 600; }

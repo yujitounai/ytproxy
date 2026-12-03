@@ -23,6 +23,7 @@ import {
   splitStatusLine,
   writeSimpleResponse,
 } from './http.js'
+import { alpnFromClientHello, readClientHelloRecord } from './client-hello.js'
 import { requestMethod, servePlain, serveTunnel, type ProxyHooks } from './h1.js'
 import { ByteQueue } from './queue.js'
 
@@ -63,6 +64,8 @@ export async function startProxy(options: {
   let scope: ScopeSettings = { enabled: false, rules: [] }
   let rules: MatchReplaceRule[] = []
   let closed = false
+  const wsCounts = new Map<number, number>()
+  const WS_MESSAGE_LIMIT = 1000
 
   const emit = (event: ProxyEvent) => {
     for (const listener of listeners) listener(event)
@@ -73,6 +76,12 @@ export async function startProxy(options: {
     rules: () => rules,
     nextId: () => next++,
     emit: (detail) => emit({ type: 'exchange', detail }),
+    socketMessage(exchangeId, message) {
+      const count = wsCounts.get(exchangeId) ?? 0
+      if (count >= WS_MESSAGE_LIMIT) return
+      wsCounts.set(exchangeId, count + 1)
+      emit({ type: 'websocket', exchangeId, message })
+    },
     hold: (item, watch) => {
       const armed = item.direction === 'request' ? intercept.requests : intercept.responses
       if (!armed) return Promise.resolve({ action: 'forward' as const })
@@ -179,11 +188,22 @@ export async function startProxy(options: {
       })
       return
     }
-    const selected = upstream.alpnProtocol === 'h2' ? 'h2' : 'http/1.1'
+    let selected = upstream.alpnProtocol === 'h2' ? 'h2' : 'http/1.1'
     socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
     upstream.on('error', () => {})
     let clientTls: tls.TLSSocket
     try {
+      // ブラウザは、相手が HTTP/2 の WebSocket に対応していないと http/1.1 だけを提示して接続し直す。
+      // そのときは上流も HTTP/1.1 で開き直し、プロトコルを変換しない。
+      const hello = await readClientHelloRecord(socket)
+      const offered = alpnFromClientHello(hello)
+      if (offered && offered.length > 0 && !offered.includes(selected) && offered.includes('http/1.1') && selected === 'h2') {
+        upstream.destroy()
+        upstream = await openTls(target.host, target.port, rejectUnauthorized, ['http/1.1'])
+        upstream.on('error', () => {})
+        selected = 'http/1.1'
+      }
+      if (hello.length) socket.unshift(hello)
       clientTls = await acceptTls(socket, contextFor(target.host), selected)
     } catch (error) {
       upstream.destroy()

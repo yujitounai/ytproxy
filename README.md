@@ -1,6 +1,6 @@
 # ytProxy
 
-手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。0.2.0-beta.4 では、中継と専用ブラウザに加え、設定、Repeater、Intruder、履歴の検索、Scope、Match & Replace を扱えます。
+手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。0.2.0-beta.4 では、中継と専用ブラウザに加え、設定、Repeater、Intruder、履歴の検索、Scope、Match & Replace、WebSocket を扱えます。
 
 待受の初期値は `127.0.0.1:8080` です。Settings から IP アドレスとポートを変えられます。指定したポートが使用中なら、続く 10 ポートまで順に試します。実際の待受はウィンドウ上部に出ます。上流の証明書検証と Intercept のオンオフも Settings に残り、次回の起動に引き継がれます。
 
@@ -14,12 +14,13 @@
 - Repeater。履歴から送るか、自分で書いたリクエストを直接送れます。
 - Intruder。リクエストの中で `§` で囲んだ位置に、自分で用意したペイロードを Sniper、Battering ram、Pitchfork、Cluster bomb で送ります。リストはテキストファイルから 1 行 1 件で読み込めます。1 回の攻撃は 5000 件までです。
 - Open Browser。プロキシ経由の専用 Chromium です。タブ、戻る、進む、再読み込み、URL、DevTools、保存データの消去があります。
+- WebSocket。HTTP/1.1 の Upgrade と、相手が対応しているときの HTTP/2 extended CONNECT を中継します。対応していない相手では、ブラウザが開き直す HTTP/1.1 の接続を中継します。メッセージは、その握手の履歴を開くと流れます。1 接続あたり 1000 件まで、1 件の表示は 64KB までです。保存ログに入るのは握手の HTTP です。
 
 専用ブラウザは QUIC を無効にしています。HTTP/3 のサイトは TCP の HTTP/2 に落ちます。HTTP/2 自体は無効にしません。
 
 ## まだないもの
 
-スキャナ、Collaborator、プラグイン、クローラ、レポート、Decoder、Comparer、Target、WebSocket の履歴は入っていません。ペイロードの自動生成もありません。
+スキャナ、Collaborator、プラグイン、クローラ、レポート、Decoder、Comparer、Target は入っていません。ペイロードの自動生成もありません。
 
 ## 起動
 

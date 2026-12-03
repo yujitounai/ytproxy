@@ -1,12 +1,13 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ProxySettings } from '../shared/settings.js'
-import type { AppState, BrowserCommand, BrowserTab, ExchangeDetail, HistoryHit, HistorySummary, InterceptItem, InterceptSettings, RepeatResult, UiEvent } from '../shared/types.js'
+import type { AppState, BrowserCommand, BrowserTab, ExchangeDetail, HistoryHit, HistorySummary, InterceptItem, InterceptSettings, RepeatResult, UiEvent, WebSocketLog } from '../shared/types.js'
 
 const api = {
   getState: (): Promise<AppState> => ipcRenderer.invoke('state:get'),
   getHistory: (): Promise<HistorySummary[]> => ipcRenderer.invoke('history:get'),
   searchHistory: (text: string): Promise<HistoryHit[]> => ipcRenderer.invoke('history:search', text),
   getHistoryItem: (id: number): Promise<ExchangeDetail | null> => ipcRenderer.invoke('history:item', id),
+  webSocketMessages: (id: number): Promise<WebSocketLog[]> => ipcRenderer.invoke('history:websocket', id),
   clearHistory: (): Promise<void> => ipcRenderer.invoke('history:clear'),
   saveLog: (): Promise<string | null> => ipcRenderer.invoke('history:save'),
   getIntercepts: (): Promise<InterceptItem[]> => ipcRenderer.invoke('intercepts:get'),

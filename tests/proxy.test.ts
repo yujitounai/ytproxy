@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import http from 'node:http'
 import http2 from 'node:http2'
 import net from 'node:net'
@@ -422,6 +423,197 @@ describe('proxy', () => {
     expect(second.nextId()).toBe(carried)
     expect(carried).toBeGreaterThan(1)
   })
+
+  it('relays a WebSocket and records the unmasked messages', async () => {
+    const seen: string[] = []
+    const server = net.createServer((socket) => {
+      let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0)
+      let accepted = false
+      socket.on('error', () => {})
+      socket.on('data', (chunk) => {
+        buffer = Buffer.concat([buffer, chunk])
+        if (!accepted) {
+          const end = buffer.indexOf('\r\n\r\n')
+          if (end < 0) return
+          const head = buffer.subarray(0, end).toString('latin1')
+          buffer = buffer.subarray(end + 4)
+          const key = /Sec-WebSocket-Key:\s*(\S+)/i.exec(head)?.[1] ?? ''
+          const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+          socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+          accepted = true
+        }
+        const taken = takeWsFrames(buffer)
+        buffer = taken.rest
+        for (const frame of taken.frames) {
+          const text = unmaskWs(frame)
+          seen.push(text)
+          const payload = Buffer.from(`echo:${text}`)
+          socket.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]))
+        }
+      })
+    })
+    await listenServer(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    open.push({ close: () => new Promise((resolve) => server.close(() => resolve())) })
+    const proxy = await listen()
+    const messages: string[] = []
+    const protocols: string[] = []
+    proxy.on((event) => {
+      if (event.type === 'websocket') messages.push(`${event.message.direction}:${event.message.text}`)
+      if (event.type === 'exchange' && event.detail.status === 101) protocols.push(`${event.detail.protocol} ${event.detail.url}`)
+    })
+    const socket = net.connect(proxy.port, '127.0.0.1')
+    socket.on('error', () => {})
+    await once(socket, 'connect')
+    const frame = clientTextFrame('hello')
+    socket.write(
+      `GET http://127.0.0.1:${address.port}/chat HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    )
+    socket.write(frame)
+    await readHeaders(socket)
+    const echoed = await readCount(socket, 2 + Buffer.byteLength('echo:hello'))
+    socket.end()
+    expect(echoed.subarray(2).toString()).toBe('echo:hello')
+    expect(seen).toEqual(['hello'])
+    await waitFor(() => messages.length >= 2 && protocols.length >= 1)
+    expect(messages).toEqual(['client:hello', 'server:echo:hello'])
+    expect(protocols[0]).toBe(`WebSocket ws://127.0.0.1:${address.port}/chat`)
+  })
+
+  it('relays an HTTP/2 extended CONNECT WebSocket', async () => {
+    const issued = issueHostCertificate(ca, '127.0.0.1')
+    const seen: string[] = []
+    const server = http2.createSecureServer({
+      key: issued.keyPem,
+      cert: issued.certPem,
+      settings: { enableConnectProtocol: true },
+    })
+    server.on('error', () => {})
+    server.on('stream', (stream, headers) => {
+      stream.on('error', () => {})
+      if (String(headers[':protocol'] ?? '') !== 'websocket') {
+        stream.respond({ ':status': 404 })
+        stream.end()
+        return
+      }
+      stream.respond({ ':status': 200 })
+      let buffer: Buffer<ArrayBufferLike> = Buffer.alloc(0)
+      stream.on('data', (chunk: Buffer) => {
+        buffer = Buffer.concat([buffer, chunk])
+        const taken = takeWsFrames(buffer)
+        buffer = taken.rest
+        for (const frame of taken.frames) {
+          const text = unmaskWs(frame)
+          seen.push(text)
+          const payload = Buffer.from(`echo:${text}`)
+          stream.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]))
+        }
+      })
+    })
+    await listenServer(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    open.push({ close: () => new Promise((resolve) => server.close(() => resolve())) })
+    const proxy = await listen()
+    const messages: string[] = []
+    proxy.on((event) => {
+      if (event.type === 'websocket') messages.push(`${event.message.direction}:${event.message.kind}:${event.message.text}`)
+      if (event.type === 'exchange' && event.detail.protocol === 'WebSocket') messages.push(`handshake:${event.detail.status}:${event.detail.url}`)
+    })
+    const tlsSocket = await connectTunnel(proxy.port, address.port, ['h2'])
+    const client = http2.connect(`https://127.0.0.1:${address.port}`, { createConnection: () => tlsSocket })
+    client.on('error', () => {})
+    await once(client, 'connect')
+    const req = client.request({
+      ':method': 'CONNECT',
+      ':protocol': 'websocket',
+      ':scheme': 'https',
+      ':path': '/chat',
+      ':authority': `127.0.0.1:${address.port}`,
+    })
+    req.on('error', () => {})
+    const status = await new Promise<number>((resolve, reject) => {
+      req.once('response', (headers) => resolve(Number(headers[':status'] ?? 0)))
+      req.once('error', reject)
+    })
+    expect(status).toBe(200)
+    const echoed = readWsPayload(req, Buffer.byteLength('echo:hello'))
+    req.write(clientTextFrame('hello'))
+    expect((await echoed).toString()).toBe('echo:hello')
+    client.close()
+    expect(seen).toEqual(['hello'])
+    await waitFor(() => messages.includes('client:text:hello') && messages.includes('server:text:echo:hello'))
+    expect(messages).toContain(`handshake:200:wss://127.0.0.1:${address.port}/chat`)
+  })
+
+  it('does not advertise extended CONNECT when the origin does not', async () => {
+    const issued = issueHostCertificate(ca, '127.0.0.1')
+    const server = http2.createSecureServer({ key: issued.keyPem, cert: issued.certPem })
+    server.on('error', () => {})
+    server.on('stream', (stream) => {
+      stream.respond({ ':status': 204 })
+      stream.end()
+    })
+    await listenServer(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    open.push({ close: () => new Promise((resolve) => server.close(() => resolve())) })
+    const proxy = await listen()
+    const tlsSocket = await connectTunnel(proxy.port, address.port, ['h2'])
+    const client = http2.connect(`https://127.0.0.1:${address.port}`, { createConnection: () => tlsSocket })
+    client.on('error', () => {})
+    await once(client, 'connect')
+    expect(client.remoteSettings.enableConnectProtocol).toBeFalsy()
+    client.close()
+  })
+
+  it('relays WebSocket over HTTP/1.1 when the browser offers only that', async () => {
+    const issued = issueHostCertificate(ca, '127.0.0.1')
+    const seen: string[] = []
+    const server = http2.createSecureServer({ key: issued.keyPem, cert: issued.certPem, allowHTTP1: true })
+    server.on('error', () => {})
+    server.on('stream', (stream) => {
+      stream.respond({ ':status': 200, 'content-type': 'text/plain' })
+      stream.end('page')
+    })
+    server.on('upgrade', (request, socket, head) => {
+      socket.on('error', () => {})
+      const key = String(request.headers['sec-websocket-key'] ?? '')
+      const accept = createHash('sha1').update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+      let buffer: Buffer<ArrayBufferLike> = Buffer.from(head)
+      const take = (chunk?: Buffer) => {
+        if (chunk) buffer = Buffer.concat([buffer, chunk])
+        const taken = takeWsFrames(buffer)
+        buffer = taken.rest
+        for (const frame of taken.frames) {
+          const text = unmaskWs(frame)
+          seen.push(text)
+          const payload = Buffer.from(`echo:${text}`)
+          socket.write(Buffer.concat([Buffer.from([0x81, payload.length]), payload]))
+        }
+      }
+      take()
+      socket.on('data', (chunk: Buffer) => take(chunk))
+    })
+    await listenServer(server)
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    open.push({ close: () => new Promise((resolve) => server.close(() => resolve())) })
+    const proxy = await listen()
+    const tlsSocket = await connectTunnel(proxy.port, address.port, ['http/1.1'])
+    expect(tlsSocket.alpnProtocol).toBe('http/1.1')
+    tlsSocket.write(
+      `GET /chat HTTP/1.1\r\nHost: 127.0.0.1:${address.port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+    )
+    await readHeaders(tlsSocket)
+    const echoed = readCount(tlsSocket, 2 + Buffer.byteLength('echo:hello'))
+    tlsSocket.write(clientTextFrame('hello'))
+    expect((await echoed).subarray(2).toString()).toBe('echo:hello')
+    expect(seen).toEqual(['hello'])
+    tlsSocket.end()
+  })
 })
 
 async function listen(): Promise<ProxyController> {
@@ -560,6 +752,86 @@ function nextIntercept(proxy: ProxyController): Promise<InterceptItem> {
       stop()
       resolve(event.item)
     })
+  })
+}
+
+function clientTextFrame(text: string): Buffer {
+  const payload = Buffer.from(text)
+  const mask = Buffer.from([0x11, 0x22, 0x33, 0x44])
+  const masked = Buffer.alloc(payload.length)
+  for (let index = 0; index < payload.length; index += 1) masked[index] = payload[index] ^ mask[index % 4]
+  return Buffer.concat([Buffer.from([0x81, 0x80 | payload.length]), mask, masked])
+}
+
+function takeWsFrames(buffer: Buffer): { frames: Buffer[]; rest: Buffer } {
+  const frames: Buffer[] = []
+  let offset = 0
+  while (buffer.length - offset >= 2) {
+    let length = buffer[offset + 1] & 0x7f
+    let header = 2
+    if (length === 126) {
+      if (buffer.length - offset < 4) break
+      length = buffer.readUInt16BE(offset + 2)
+      header = 4
+    } else if (length === 127) break
+    if ((buffer[offset + 1] & 0x80) !== 0) header += 4
+    if (buffer.length - offset < header + length) break
+    frames.push(buffer.subarray(offset, offset + header + length))
+    offset += header + length
+  }
+  return { frames, rest: buffer.subarray(offset) }
+}
+
+function unmaskWs(frame: Buffer): string {
+  let length = frame[1] & 0x7f
+  let offset = 2
+  if (length === 126) {
+    length = frame.readUInt16BE(2)
+    offset = 4
+  }
+  const masked = (frame[1] & 0x80) !== 0
+  const mask = masked ? frame.subarray(offset, offset + 4) : null
+  if (masked) offset += 4
+  const data = Buffer.from(frame.subarray(offset, offset + length))
+  if (mask) {
+    for (let index = 0; index < data.length; index += 1) data[index] ^= mask[index % 4]
+  }
+  return data.toString()
+}
+
+function readCount(socket: net.Socket, size: number): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  let got = 0
+  return new Promise((resolve, reject) => {
+    const onData = (chunk: Buffer) => {
+      chunks.push(chunk)
+      got += chunk.length
+      if (got < size) return
+      socket.off('data', onData)
+      const all = Buffer.concat(chunks)
+      const rest = all.subarray(size)
+      if (rest.length) socket.unshift(rest)
+      resolve(all.subarray(0, size))
+    }
+    socket.on('data', onData)
+    socket.once('error', reject)
+  })
+}
+
+function readWsPayload(stream: http2.ClientHttp2Stream, size: number): Promise<Buffer> {
+  const chunks: Buffer[] = []
+  return new Promise((resolve, reject) => {
+    const onData = (chunk: Buffer) => {
+      chunks.push(chunk)
+      const all = Buffer.concat(chunks)
+      if (all.length < 2) return
+      const length = all[1] & 0x7f
+      if (all.length < 2 + length || length !== size) return
+      stream.off('data', onData)
+      resolve(all.subarray(2, 2 + length))
+    }
+    stream.on('data', onData)
+    stream.once('error', reject)
   })
 }
 

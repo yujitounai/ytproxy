@@ -9,7 +9,7 @@ import { discardSession, openSessionLog, type SessionLog } from './session-log.j
 import { createBrowser } from './browser.js'
 import { urlInScope } from '../shared/scope.js'
 import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
-import { historySummary, type AppState, type BrowserCommand, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent } from '../shared/types.js'
+import { historySummary, type AppState, type BrowserCommand, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent, type WebSocketLog } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -201,6 +201,18 @@ function onChild(message: ChildMessage): void {
     broadcast({ type: 'exchange', summary: historySummary(message.detail) })
     return
   }
+  if (message.type === 'websocket') {
+    let stored: WebSocketLog | null = null
+    try {
+      stored = session?.addWebSocket(message.exchangeId, message.message) ?? null
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : 'WebSocket の保存に失敗しました'
+      publishState()
+      return
+    }
+    if (stored) broadcast({ type: 'websocket', exchangeId: message.exchangeId, message: stored })
+    return
+  }
   if (message.type === 'intercept') {
     const key = `${message.item.id}:${message.item.direction}`
     if (forwarded.has(key)) return
@@ -321,6 +333,10 @@ ipcMain.handle('history:search', (_event, text: unknown) => {
 ipcMain.handle('history:item', (_event, id: unknown) => {
   if (typeof id !== 'number' || !Number.isInteger(id)) return null
   return session?.get(id) ?? null
+})
+ipcMain.handle('history:websocket', (_event, id: unknown) => {
+  if (typeof id !== 'number' || !Number.isInteger(id)) return []
+  return session?.webSocketMessages(id) ?? []
 })
 ipcMain.handle('history:clear', () => {
   session?.clear()

@@ -1,6 +1,6 @@
 import { chmodSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { contentTypeOf, type ExchangeDetail, type HistoryHit, type HistorySummary } from '../shared/types.js'
+import { contentTypeOf, type ExchangeDetail, type HistoryHit, type HistorySummary, type WebSocketFrame, type WebSocketKind, type WebSocketLog } from '../shared/types.js'
 
 const columns = 'id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only, content_type'
 const SEARCH_LIMIT = 500
@@ -8,6 +8,8 @@ const SEARCH_LIMIT = 500
 export type SessionLog = {
   filePath: string
   upsert(detail: ExchangeDetail): void
+  addWebSocket(exchangeId: number, message: WebSocketFrame): WebSocketLog | null
+  webSocketMessages(exchangeId: number): WebSocketLog[]
   clear(): void
   summaries(): HistorySummary[]
   search(text: string): HistoryHit[]
@@ -23,6 +25,16 @@ export function openSessionLog(filePath: string): SessionLog {
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 5000;
+    CREATE TABLE IF NOT EXISTS websocket_messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      exchange_id INTEGER NOT NULL,
+      direction TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      text TEXT NOT NULL,
+      length INTEGER NOT NULL,
+      truncated INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS websocket_messages_exchange ON websocket_messages(exchange_id, id);
     CREATE TABLE IF NOT EXISTS exchanges (
       id INTEGER PRIMARY KEY,
       source TEXT NOT NULL,
@@ -73,7 +85,18 @@ export function openSessionLog(filePath: string): SessionLog {
     LIMIT ${SEARCH_LIMIT}
   `)
   const getStmt = db.prepare(`SELECT ${columns} FROM exchanges WHERE id = ?`)
+  const insertMessage = db.prepare(`
+    INSERT INTO websocket_messages (exchange_id, direction, kind, text, length, truncated)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `)
+  const listMessages = db.prepare(`
+    SELECT id, direction, kind, text, length, truncated
+    FROM websocket_messages
+    WHERE exchange_id = ?
+    ORDER BY id ASC
+  `)
   const clearStmt = db.prepare('DELETE FROM exchanges')
+  const clearMessages = db.prepare('DELETE FROM websocket_messages')
   let closed = false
 
   return {
@@ -95,8 +118,18 @@ export function openSessionLog(filePath: string): SessionLog {
         contentTypeOf(detail.responseText),
       )
     },
+    addWebSocket(exchangeId, message) {
+      const clean = cleanFrame(message)
+      if (!clean) return null
+      const result = insertMessage.run(exchangeId, clean.direction, clean.kind, clean.text, clean.length, clean.truncated ? 1 : 0)
+      return { id: Number(result.lastInsertRowid), ...clean }
+    },
+    webSocketMessages(exchangeId) {
+      return listMessages.all(exchangeId).map((row) => toWebSocket(asRow(row)))
+    },
     clear() {
       clearStmt.run()
+      clearMessages.run()
     },
     summaries() {
       return summaryStmt.all().map((row) => toSummary(asRow(row)))
@@ -211,4 +244,35 @@ function numberOrNull(value: unknown): number | null {
 
 function stringOf(value: unknown): string {
   return typeof value === 'string' ? value : ''
+}
+
+const SOCKET_KINDS = new Set<WebSocketKind>(['text', 'binary', 'close', 'ping', 'pong'])
+
+function cleanFrame(message: WebSocketFrame): WebSocketFrame | null {
+  if (message.direction !== 'client' && message.direction !== 'server') return null
+  if (!SOCKET_KINDS.has(message.kind)) return null
+  if (typeof message.text !== 'string' || !Number.isFinite(message.length)) return null
+  return {
+    direction: message.direction,
+    kind: message.kind,
+    text: message.text.slice(0, 65536),
+    length: Math.max(0, Math.floor(message.length)),
+    truncated: Boolean(message.truncated) || message.text.length > 65536,
+  }
+}
+
+function toWebSocket(row: Record<string, unknown>): WebSocketLog {
+  const kind = stringOf(row.kind)
+  return {
+    id: numberOrNull(row.id) ?? 0,
+    direction: row.direction === 'server' ? 'server' : 'client',
+    kind: isSocketKind(kind) ? kind : 'binary',
+    text: stringOf(row.text),
+    length: numberOrNull(row.length) ?? 0,
+    truncated: row.truncated === 1 || row.truncated === 1n,
+  }
+}
+
+function isSocketKind(value: string): value is WebSocketKind {
+  return SOCKET_KINDS.has(value as WebSocketKind)
 }

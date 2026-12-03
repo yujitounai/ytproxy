@@ -1,7 +1,8 @@
 import type { Socket } from 'node:net'
 import { applyMatchReplace, rulesFor, type MatchReplaceRule, type RewriteResult } from '../shared/match-replace.js'
-import type { ExchangeDetail, InterceptItem, InterceptSettings } from '../shared/types.js'
+import type { ExchangeDetail, InterceptItem, InterceptSettings, WebSocketFrame } from '../shared/types.js'
 import { ByteQueue } from './queue.js'
+import { relayWebSocket } from './ws.js'
 import {
   BUFFER_LIMIT,
   CAPTURE_LIMIT,
@@ -42,7 +43,10 @@ export type ProxyHooks = {
   nextId: () => number
   emit: (detail: ExchangeDetail) => void
   hold: (item: InterceptItem, watch?: CloseWatch) => Promise<{ action: 'forward' | 'drop'; text?: string }>
+  socketMessage: (exchangeId: number, message: WebSocketFrame) => void
 }
+
+export type RequestOutcome = 'continue' | 'close' | 'tunnel' | { type: 'websocket'; id: number }
 
 type Upstream = {
   host: string
@@ -91,6 +95,12 @@ export async function servePlain(
         tunnel(client, link.current.socket, clientQueue, link.current.queue)
         return
       }
+      if (isWebSocketOutcome(outcome)) {
+        handedOff = true
+        if (link.current) await takeOverWebSocket(client, link.current.socket, clientQueue, link.current.queue, hooks, outcome.id)
+        else if (!client.destroyed) client.destroy()
+        return
+      }
       if (outcome === 'close') break
     }
   } catch (error) {
@@ -135,6 +145,11 @@ export async function serveTunnel(
         tunnel(client, upstream, clientQueue, upstreamQueue)
         return
       }
+      if (isWebSocketOutcome(outcome)) {
+        handedOff = true
+        await takeOverWebSocket(client, upstream, clientQueue, upstreamQueue, hooks, outcome.id)
+        return
+      }
       if (outcome === 'close') break
     }
   } catch (error) {
@@ -158,7 +173,7 @@ async function handleRequest(input: {
   fallbackPort: number
   hooks: ProxyHooks
   ensureUpstream: (host: string, port: number) => Promise<Upstream>
-}): Promise<'continue' | 'close' | 'tunnel'> {
+}): Promise<RequestOutcome> {
   const parsed = parseHead(input.head)
   const requestLine = splitRequestLine(parsed.startLine)
   if (requestLine.method.toUpperCase() === 'CONNECT') {
@@ -285,7 +300,7 @@ async function finishResponse(
   url: string,
   requestText: string,
   started: number,
-): Promise<'continue' | 'close' | 'tunnel'> {
+): Promise<RequestOutcome> {
   for (;;) {
     const head = await upstream.queue.readHeaderBlock()
     const parsed = parseHead(head)
@@ -297,8 +312,14 @@ async function finishResponse(
     const mode = responseBodyMode(parsed.headers, method, status.status)
     if (status.status === 101) {
       input.client.write(Buffer.concat([head, Buffer.from('\r\n\r\n')]))
+      const websocket = isWebSocketUpgrade(parsed.headers)
       const formatted = presentStatus(status, parsed.headers, Buffer.alloc(0), false)
-      input.hooks.emit(done(id, url, method, requestText, formatted.text, status.status, 0, started, protocolLabel(requestVersion), formatted.readOnly, null))
+      const recordedUrl = websocket ? asWebSocketUrl(url) : url
+      input.hooks.emit(
+        done(id, recordedUrl, method, requestText, formatted.text, status.status, 0, started, websocket ? 'WebSocket' : protocolLabel(requestVersion), formatted.readOnly, null),
+      )
+      // WebSocket 以外の 101 (h2c など) は、今までどおりバイト列をそのまま通す。
+      if (websocket) return { type: 'websocket', id }
       return 'tunnel'
     }
     const large = isLarge(mode)
@@ -467,6 +488,47 @@ function done(
 function closeDecision(requestHeaders: HeaderField[], requestVersion: string, responseHeaders: HeaderField[], responseVersion: string): 'close' | 'continue' {
   if (wantsClose(requestHeaders, requestVersion) || wantsClose(responseHeaders, responseVersion)) return 'close'
   return 'continue'
+}
+
+function isWebSocketOutcome(outcome: RequestOutcome): outcome is { type: 'websocket'; id: number } {
+  return typeof outcome === 'object' && outcome.type === 'websocket'
+}
+
+function isWebSocketUpgrade(responseHeaders: HeaderField[]): boolean {
+  return (headerValue(responseHeaders, 'upgrade') ?? '').toLowerCase().includes('websocket')
+}
+
+function asWebSocketUrl(url: string): string {
+  if (url.startsWith('https://')) return `wss://${url.slice('https://'.length)}`
+  if (url.startsWith('http://')) return `ws://${url.slice('http://'.length)}`
+  return url
+}
+
+async function takeOverWebSocket(
+  client: Socket,
+  upstream: Socket,
+  clientQueue: ByteQueue,
+  upstreamQueue: ByteQueue,
+  hooks: ProxyHooks,
+  id: number,
+): Promise<void> {
+  try {
+    await relayWebSocket(
+      client,
+      upstream,
+      (direction, frame) => {
+        try {
+          hooks.socketMessage(id, { direction, ...frame })
+        } catch (error) {
+          console.error('[webproxy]', error)
+        }
+      },
+      { client: clientQueue.detach(), server: upstreamQueue.detach() },
+    )
+  } finally {
+    if (!upstream.destroyed) upstream.destroy()
+    if (!client.destroyed) client.destroy()
+  }
 }
 
 function protocolLabel(version: string): string {

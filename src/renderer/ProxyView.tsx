@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
 import { matchesSummary, type HistoryFilter } from '@shared/history-filter'
 import type { ScopeSettings } from '@shared/scope'
-import type { ExchangeDetail, HistoryHit, HistorySummary, InterceptItem } from '@shared/types'
+import type { ExchangeDetail, HistoryHit, HistorySummary, InterceptItem, WebSocketLog } from '@shared/types'
 import { MessagePane } from './MessagePane'
 
 const EMPTY_FILTER: HistoryFilter = { scopeOnly: false, method: '', status: '', extension: '', mime: '' }
@@ -33,6 +33,8 @@ export function ProxyView(props: {
   const [saveNote, setSaveNote] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [openDetail, setOpenDetail] = useState<ExchangeDetail | null>(null)
+  const [socketMessages, setSocketMessages] = useState<WebSocketLog[]>([])
+  const socketLogRef = useRef<HTMLDivElement>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewHeight, setViewHeight] = useState(400)
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -130,6 +132,37 @@ export function ProxyView(props: {
       cancel = true
     }
   }, [displayedId, detailStamp, props.loadDetail])
+
+  const showSocket = displayed?.protocol === 'WebSocket'
+  useEffect(() => {
+    if (!showSocket || displayedId === null) {
+      setSocketMessages([])
+      return
+    }
+    const api = window.webproxy
+    if (!api) return
+    let cancel = false
+    void api.webSocketMessages(displayedId).then((items) => {
+      if (cancel) return
+      setSocketMessages((current) => mergeSocketMessages(items, current))
+    })
+    const stop = api.onEvent((event) => {
+      if (event.type === 'history-clear') {
+        setSocketMessages([])
+        return
+      }
+      if (event.type !== 'websocket' || event.exchangeId !== displayedId) return
+      setSocketMessages((current) => (current.some((item) => item.id === event.message.id) ? current : [...current, event.message]))
+    })
+    return () => {
+      cancel = true
+      stop()
+    }
+  }, [displayedId, showSocket])
+  useEffect(() => {
+    const node = socketLogRef.current
+    if (node) node.scrollTop = node.scrollHeight
+  }, [socketMessages])
 
   async function sendRow(id: number, target: 'repeater' | 'intruder') {
     const detail = openDetail?.id === id ? openDetail : await props.loadDetail(id)
@@ -312,6 +345,26 @@ export function ProxyView(props: {
               </button>
             </div>
             {displayed.error ? <p className="note">{displayed.error}</p> : null}
+            {showSocket ? (
+              <div className="ws-log" ref={socketLogRef} aria-label="WebSocket messages">
+                {socketMessages.length === 0 ? (
+                  <p className="note">メッセージはまだありません</p>
+                ) : (
+                  socketMessages.map((item) => (
+                    <div className="ws-row" key={item.id}>
+                      <span className="ws-dir" title={item.direction === 'client' ? 'クライアント' : 'サーバ'}>
+                        {item.direction === 'client' ? '→' : '←'}
+                      </span>
+                      <span className="ws-kind">{item.kind}</span>
+                      <span className="ws-body">
+                        {item.text}
+                        {item.truncated ? '…' : ''}
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            ) : null}
             {displayedHit && displayedHit.snippet ? (
               <p className="note">
                 検索ヒット: {displayedHit.side === 'request' ? 'リクエスト' : displayedHit.side === 'response' ? 'レスポンス' : 'URL'}の {displayedHit.at + 1} 文字目「{displayedHit.snippet}」
@@ -462,4 +515,10 @@ function InterceptEditor(props: {
       />
     </>
   )
+}
+
+function mergeSocketMessages(stored: WebSocketLog[], live: WebSocketLog[]): WebSocketLog[] {
+  const ids = new Set(stored.map((item) => item.id))
+  const extra = live.filter((item) => !ids.has(item.id))
+  return extra.length === 0 ? stored : [...stored, ...extra].sort((left, right) => left.id - right.id)
 }
