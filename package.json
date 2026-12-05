@@ -2,6 +2,7 @@
   "name": "webproxy",
   "version": "0.2.0-beta.4",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "main": "out/main/index.js",
   "scripts": {
