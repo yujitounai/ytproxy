@@ -308,6 +308,12 @@ export function ProxyView(props: {
               setMenu(null)
               void sendRow(id, 'intruder')
             }}
+            onCopyUrl={() => {
+              const url = menu.item?.url ?? ''
+              if (!url) return
+              setMenu(null)
+              void copyText(url).catch(() => setSaveNote('URL をコピーできませんでした'))
+            }}
             onSaveLog={() => void saveLog()}
             saving={saving}
             onClearHistory={() => {
@@ -394,6 +400,7 @@ function HistoryMenu(props: {
   onClose: () => void
   onSendToRepeater: () => void
   onSendToIntruder: () => void
+  onCopyUrl: () => void
   onSaveLog: () => void
   saving: boolean
   onClearHistory: () => void
@@ -436,6 +443,9 @@ function HistoryMenu(props: {
       </button>
       <button type="button" role="menuitem" disabled={!props.menu.item} onClick={props.onSendToIntruder}>
         Send to Intruder
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item?.url} onClick={props.onCopyUrl}>
+        Copy URL
       </button>
       <button type="button" role="menuitem" disabled={!props.canClear || props.saving} onClick={props.onSaveLog}>
         Save log
@@ -515,6 +525,25 @@ function InterceptEditor(props: {
       />
     </>
   )
+}
+
+async function copyText(value: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(value)
+    return
+  } catch {
+    // クリップボード API が使えない描画プロセスでは、選択範囲のコピーに戻す。
+  }
+  const area = document.createElement('textarea')
+  area.value = value
+  area.setAttribute('readonly', '')
+  area.style.position = 'fixed'
+  area.style.left = '-9999px'
+  document.body.appendChild(area)
+  area.select()
+  const copied = document.execCommand('copy')
+  area.remove()
+  if (!copied) throw new Error('copy failed')
 }
 
 function mergeSocketMessages(stored: WebSocketLog[], live: WebSocketLog[]): WebSocketLog[] {
