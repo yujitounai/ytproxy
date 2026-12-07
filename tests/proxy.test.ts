@@ -5,6 +5,7 @@ import net from 'node:net'
 import tls from 'node:tls'
 import { once } from 'node:events'
 import { afterEach, describe, expect, it } from 'vitest'
+import { pemToDer } from '../src/proxy/cert-page.js'
 import { createCertificateAuthority, issueHostCertificate } from '../src/proxy/certs.js'
 import { BUFFER_LIMIT } from '../src/proxy/http.js'
 import { startProxy, type ProxyController } from '../src/proxy/server.js'
@@ -29,6 +30,22 @@ describe('proxy', () => {
     expect(seen.bytes.toString('latin1')).toBe(
       `GET /x HTTP/1.1\r\nHost: 127.0.0.1:${seen.port}\r\nX-Dup: one\r\nX-MiXeD: Keep\r\nX-Dup: two\r\n\r\n`,
     )
+  })
+
+  it('serves the CA certificate at http://ytproxy/ and does not include the key', async () => {
+    const proxy = await listen()
+    const page = await sendRaw(proxy.port, 'GET http://ytproxy/ HTTP/1.1\r\nHost: ytproxy\r\n\r\n')
+    expect(page.startsWith('HTTP/1.1 200')).toBe(true)
+    expect(page).toContain('href="/cert"')
+    expect(page).not.toContain('PRIVATE KEY')
+    const downloaded = await sendRaw(proxy.port, 'GET /cert HTTP/1.1\r\nHost: ytproxy\r\n\r\n')
+    expect(downloaded).toContain('application/x-x509-ca-cert')
+    expect(downloaded).toContain('filename="ytproxy-ca.cer"')
+    const body = downloaded.slice(downloaded.indexOf('\r\n\r\n') + 4)
+    expect(Buffer.from(body, 'latin1').equals(pemToDer(proxy.caCertPem))).toBe(true)
+    const pem = await sendRaw(proxy.port, 'GET http://ytproxy/cert.pem HTTP/1.1\r\nHost: ytproxy\r\n\r\n')
+    expect(pem).toContain('-----BEGIN CERTIFICATE-----')
+    expect(pem).not.toContain('PRIVATE KEY')
   })
 
   it('forwards an origin-form TLS request without rewriting headers', async () => {

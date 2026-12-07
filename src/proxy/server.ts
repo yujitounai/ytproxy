@@ -23,6 +23,7 @@ import {
   splitStatusLine,
   writeSimpleResponse,
 } from './http.js'
+import { certificateResponse } from './cert-page.js'
 import { alpnFromClientHello, readClientHelloRecord } from './client-hello.js'
 import { requestMethod, servePlain, serveTunnel, type ProxyHooks } from './h1.js'
 import { ByteQueue } from './queue.js'
@@ -158,6 +159,12 @@ export async function startProxy(options: {
       const extra = queue.detach()
       if (extra.length) socket.unshift(extra)
       await handleConnect(socket, head)
+      return
+    }
+    const local = certificateResponse(head, ca.certPem)
+    if (local) {
+      queue.detach()
+      socket.end(local)
       return
     }
     await servePlain(socket, queue, head, (targetHost, targetPort) => openTcp(targetHost, targetPort), hooks())

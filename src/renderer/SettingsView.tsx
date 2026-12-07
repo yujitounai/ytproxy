@@ -155,6 +155,10 @@ export function SettingsView(props: {
         </button>
       </div>
       {message ? <p className="note">{message}</p> : null}
+      <h2>他のブラウザ</h2>
+      <p className="note">
+        使いたいブラウザのプロキシを、上の待受アドレスとポートに向けます。そのブラウザで http://ytproxy/ を開くと、CA 証明書をダウンロードできます。秘密鍵は配りません。OS の証明書ストアには自動では入りません。
+      </p>
       <h2>Intercept</h2>
       <label className="check">
         <input
