@@ -72,6 +72,246 @@ export function positionCount(requestText: string): number {
   return marks / 2
 }
 
+type Range = [number, number]
+
+export type AutoMarkOptions = {
+  // URL のパスを / で区切った各部分。
+  path?: boolean
+  // Cookie 以外のヘッダの値。Host や Content-Length のように、付けると通信が壊れるものは除く。
+  headers?: boolean
+}
+
+// 付けると HTTP のやり取りそのものが壊れるヘッダ。
+const UNMARKED_HEADERS = new Set([
+  'host',
+  'content-length',
+  'content-type',
+  'content-encoding',
+  'transfer-encoding',
+  'connection',
+  'keep-alive',
+  'accept-encoding',
+  'expect',
+  'upgrade',
+  'te',
+  'trailer',
+  'cookie',
+])
+
+// Burp の Auto § と同じ考え方で、値だと分かる所に § を付ける。
+// 常に付けるのは、URL のクエリ、Cookie、フォーム・JSON・multipart・XML の本文。
+// パスとヘッダの値は options で選ぶ。ヘッダ名や、ファイルの中身は付けない。
+// すでにある § は外してから付け直す。
+export function autoMarkPositions(requestText: string, options: AutoMarkOptions = {}): { text: string; count: number } {
+  const text = requestText.replaceAll(POSITION_MARK, '')
+  const blank = /\r?\n\r?\n/.exec(text)
+  const headEnd = blank ? blank.index : text.length
+  const bodyStart = blank ? blank.index + blank[0].length : text.length
+  const ranges: Range[] = []
+  let contentType = ''
+  let lineStart = 0
+  let first = true
+  while (lineStart <= headEnd) {
+    let lineEnd = text.indexOf('\n', lineStart)
+    if (lineEnd === -1 || lineEnd > headEnd) lineEnd = headEnd
+    const end = lineEnd > lineStart && text[lineEnd - 1] === '\r' ? lineEnd - 1 : lineEnd
+    if (first) {
+      first = false
+      const space = text.indexOf(' ', lineStart)
+      if (space !== -1 && space < end) {
+        const last = text.lastIndexOf(' ', end)
+        const targetEnd = last > space ? last : end
+        const query = text.indexOf('?', space)
+        const hasQuery = query !== -1 && query < targetEnd
+        if (hasQuery) {
+          const hash = text.indexOf('#', query)
+          markPairs(text, query + 1, hash !== -1 && hash < targetEnd ? hash : targetEnd, '&', ranges)
+        }
+        if (options.path) markPath(text, space + 1, hasQuery ? query : targetEnd, ranges)
+      }
+    } else {
+      const colon = text.indexOf(':', lineStart)
+      if (colon !== -1 && colon < end) {
+        const name = text.slice(lineStart, colon).trim().toLowerCase()
+        if (name === 'cookie') markPairs(text, colon + 1, end, ';', ranges)
+        if (name === 'content-type') contentType = text.slice(colon + 1, end)
+        if (options.headers && !UNMARKED_HEADERS.has(name) && !name.startsWith('proxy-') && !name.startsWith('sec-websocket-')) {
+          let valueStart = colon + 1
+          while (valueStart < end && (text[valueStart] === ' ' || text[valueStart] === '\t')) valueStart += 1
+          let valueEnd = end
+          while (valueEnd > valueStart && (text[valueEnd - 1] === ' ' || text[valueEnd - 1] === '\t')) valueEnd -= 1
+          if (valueEnd > valueStart) ranges.push([valueStart, valueEnd])
+        }
+      }
+    }
+    if (lineEnd >= headEnd) break
+    lineStart = lineEnd + 1
+  }
+  let bodyEnd = text.length
+  while (bodyEnd > bodyStart && /\s/.test(text[bodyEnd - 1] ?? '')) bodyEnd -= 1
+  if (bodyEnd > bodyStart) {
+    const kind = contentType.toLowerCase()
+    if (kind.includes('json')) markJson(text, bodyStart, bodyEnd, ranges)
+    else if (kind.includes('x-www-form-urlencoded')) markPairs(text, bodyStart, bodyEnd, '&', ranges)
+    else if (kind.includes('multipart/')) {
+      const boundary = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(contentType)
+      const delimiter = boundary ? `--${boundary[1] ?? boundary[2] ?? ''}` : ''
+      if (delimiter.length > 2) markMultipart(text, bodyStart, bodyEnd, delimiter, ranges)
+    } else if (kind.includes('xml')) markXml(text, bodyStart, bodyEnd, ranges)
+  }
+  let marked = text
+  for (const [from, to] of ranges.sort((left, right) => right[0] - left[0])) {
+    marked = `${marked.slice(0, from)}${POSITION_MARK}${marked.slice(from, to)}${POSITION_MARK}${marked.slice(to)}`
+  }
+  return { text: marked, count: ranges.length }
+}
+
+// 最初の / から、クエリの手前までを / で区切る。空の部分は付けない。
+function markPath(text: string, targetStart: number, pathEnd: number, ranges: Range[]): void {
+  let start = targetStart
+  if (/^https?:\/\//i.test(text.slice(targetStart, targetStart + 8))) {
+    const slash = text.indexOf('/', text.indexOf('://', targetStart) + 3)
+    if (slash === -1 || slash >= pathEnd) return
+    start = slash
+  }
+  if (text[start] !== '/') return
+  let from = start + 1
+  while (from <= pathEnd) {
+    let to = text.indexOf('/', from)
+    if (to === -1 || to > pathEnd) to = pathEnd
+    if (to > from) ranges.push([from, to])
+    from = to + 1
+  }
+}
+
+// 文字の部分は本文を、ファイルの部分は filename だけを付ける。ファイルの中身は付けない。
+function markMultipart(text: string, start: number, end: number, delimiter: string, ranges: Range[]): void {
+  let at = text.indexOf(delimiter, start)
+  while (at !== -1 && at < end) {
+    let cursor = at + delimiter.length
+    if (text.startsWith('--', cursor)) return
+    const lineEnd = text.indexOf('\n', cursor)
+    if (lineEnd === -1 || lineEnd >= end) return
+    cursor = lineEnd + 1
+    const blank = /\r?\n\r?\n|^\r?\n/.exec(text.slice(cursor, end))
+    if (!blank) return
+    const headers = text.slice(cursor, cursor + blank.index)
+    const bodyFrom = cursor + blank.index + blank[0].length
+    const next = text.indexOf(delimiter, bodyFrom)
+    const limit = next === -1 || next > end ? end : next
+    let bodyTo = limit
+    if (next !== -1 && next <= end) {
+      if (text[bodyTo - 1] === '\n') bodyTo -= 1
+      if (text[bodyTo - 1] === '\r') bodyTo -= 1
+    }
+    const file = /filename\*?="([^"]*)"/i.exec(headers)
+    if (file) {
+      const valueStart = cursor + file.index + file[0].indexOf('"') + 1
+      ranges.push([valueStart, valueStart + (file[1]?.length ?? 0)])
+    } else if (bodyTo >= bodyFrom) ranges.push([bodyFrom, bodyTo])
+    at = next === -1 || next > end ? -1 : next
+  }
+}
+
+// 要素の文字、CDATA の中身、属性の値を付ける。要素名と属性名、コメント、xmlns は付けない。
+function markXml(text: string, start: number, end: number, ranges: Range[]): void {
+  let index = start
+  while (index < end) {
+    if (text[index] !== '<') {
+      let stop = text.indexOf('<', index)
+      if (stop === -1 || stop > end) stop = end
+      let from = index
+      let to = stop
+      while (from < to && /\s/.test(text[from] ?? '')) from += 1
+      while (to > from && /\s/.test(text[to - 1] ?? '')) to -= 1
+      if (to > from) ranges.push([from, to])
+      index = stop
+      continue
+    }
+    if (text.startsWith('<!--', index)) {
+      const close = text.indexOf('-->', index + 4)
+      index = close === -1 ? end : close + 3
+      continue
+    }
+    if (text.startsWith('<![CDATA[', index)) {
+      const close = text.indexOf(']]>', index + 9)
+      if (close === -1 || close > end) return
+      if (close > index + 9) ranges.push([index + 9, close])
+      index = close + 3
+      continue
+    }
+    if (text[index + 1] === '?' || text[index + 1] === '!') {
+      const close = text.indexOf('>', index)
+      index = close === -1 ? end : close + 1
+      continue
+    }
+    // 開始タグと終了タグ。引用符の中の > では閉じない。
+    let cursor = index + 1
+    let attributeName = ''
+    while (cursor < end) {
+      const char = text[cursor] ?? ''
+      if (char === '>') break
+      if (char === '"' || char === "'") {
+        const close = text.indexOf(char, cursor + 1)
+        if (close === -1 || close > end) return
+        if (!attributeName.toLowerCase().startsWith('xmlns')) ranges.push([cursor + 1, close])
+        cursor = close + 1
+        continue
+      }
+      if (/[\s=/]/.test(char)) {
+        cursor += 1
+        continue
+      }
+      let nameEnd = cursor
+      while (nameEnd < end && !/[\s=/>]/.test(text[nameEnd] ?? '')) nameEnd += 1
+      attributeName = text.slice(cursor, nameEnd)
+      cursor = nameEnd
+    }
+    index = cursor + 1
+  }
+}
+
+function markPairs(text: string, start: number, end: number, separator: string, ranges: Range[]): void {
+  let from = start
+  while (from <= end) {
+    let to = text.indexOf(separator, from)
+    if (to === -1 || to > end) to = end
+    const equals = text.indexOf('=', from)
+    if (equals !== -1 && equals < to) {
+      let valueEnd = to
+      while (valueEnd > equals + 1 && text[valueEnd - 1] === ' ') valueEnd -= 1
+      ranges.push([equals + 1, valueEnd])
+    }
+    from = to + 1
+  }
+}
+
+// JSON の値(文字列の中身、数値、true、false、null)を付ける。キーは付けない。
+function markJson(text: string, start: number, end: number, ranges: Range[]): void {
+  let index = start
+  while (index < end) {
+    const char = text[index]
+    if (char === '"') {
+      let close = index + 1
+      while (close < end && text[close] !== '"') close += text[close] === '\\' ? 2 : 1
+      if (close >= end) return
+      let after = close + 1
+      while (after < end && /\s/.test(text[after] ?? '')) after += 1
+      if (text[after] !== ':') ranges.push([index + 1, close])
+      index = close + 1
+      continue
+    }
+    if (char !== undefined && /[-\dtfn]/.test(char)) {
+      let stop = index
+      while (stop < end && !/[\s,\]}]/.test(text[stop] ?? '')) stop += 1
+      if (/^(?:-?\d[\d.eE+-]*|true|false|null)$/.test(text.slice(index, stop))) ranges.push([index, stop])
+      index = stop
+      continue
+    }
+    index += 1
+  }
+}
+
 export function payloadTextFromBytes(bytes: Uint8Array): { ok: true; text: string } | { ok: false; error: string } {
   if (bytes.byteLength > PAYLOAD_FILE_LIMIT) return { ok: false, error: 'ペイロードファイルは 1MB までです' }
   for (const byte of bytes) {

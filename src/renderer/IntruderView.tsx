@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type ChangeEvent } from 'react'
 import {
   attackPlanFromSets,
+  autoMarkPositions,
   DATE_UNIT_LABELS,
   buildPayloads,
   emptyPayloadSet,
@@ -28,6 +29,7 @@ type AttackRow = {
   length: number | null
   durationMs: number | null
   error: string | null
+  requestText: string
   responseText: string
   pending: boolean
 }
@@ -40,6 +42,8 @@ export function IntruderView(props: {
   onChangeRequest: (value: string) => void
 }) {
   const [attack, setAttack] = useState<AttackType>('sniper')
+  const [autoPath, setAutoPath] = useState(false)
+  const [autoHeaders, setAutoHeaders] = useState(false)
   const [mode, setMode] = useState<'single' | 'parallel'>('single')
   const [threads, setThreads] = useState('5')
   const [delay, setDelay] = useState('0')
@@ -47,6 +51,7 @@ export function IntruderView(props: {
   const [payloadFiles, setPayloadFiles] = useState<string[]>([])
   const [rows, setRows] = useState<AttackRow[]>([])
   const [selected, setSelected] = useState(0)
+  const [side, setSide] = useState<'request' | 'response'>('response')
   const [running, setRunning] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -79,6 +84,16 @@ export function IntruderView(props: {
     })
   }
 
+  function autoMark() {
+    const result = autoMarkPositions(props.requestText, { path: autoPath, headers: autoHeaders })
+    if (result.count === 0) {
+      setNotice('マークできる値が見つかりません。クエリ、Cookie、フォーム・JSON・multipart・XML の本文が対象です。パスとヘッダは横のチェックで選べます。')
+      return
+    }
+    props.onChangeRequest(result.text)
+    setNotice(`${result.count} 箇所をマークしました`)
+  }
+
   async function startAttack() {
     if (!urlInScope(props.url, props.scope)) {
       setNotice('Scope の外なので送りません。Settings の対象範囲を確認してください。')
@@ -103,6 +118,7 @@ export function IntruderView(props: {
         length: null,
         durationMs: null,
         error: null,
+        requestText: item.requestText,
         responseText: '',
         pending: true,
       })),
@@ -257,6 +273,17 @@ export function IntruderView(props: {
             <button type="button" onClick={markSelection} disabled={running}>
               Mark §
             </button>
+            <button type="button" onClick={autoMark} disabled={running || !props.requestText.trim()}>
+              Auto §
+            </button>
+            <label className="check" title="URL のパスを / で区切った各部分も付けます">
+              <input type="checkbox" checked={autoPath} disabled={running} onChange={(event) => setAutoPath(event.target.checked)} />
+              Path
+            </label>
+            <label className="check" title="Cookie 以外のヘッダの値も付けます。Host、Content-Length などは付けません">
+              <input type="checkbox" checked={autoHeaders} disabled={running} onChange={(event) => setAutoHeaders(event.target.checked)} />
+              Headers
+            </label>
             <button type="button" onClick={() => props.onChangeRequest(props.requestText.replaceAll('§', ''))} disabled={running}>
               Clear §
             </button>
@@ -475,11 +502,26 @@ export function IntruderView(props: {
               </tbody>
             </table>
           </div>
+          {chosen ? (
+            <div className="panel-head">
+              <div className="segmented">
+                <button className={side === 'request' ? 'active' : ''} type="button" onClick={() => setSide('request')}>
+                  Request
+                </button>
+                <button className={side === 'response' ? 'active' : ''} type="button" onClick={() => setSide('response')}>
+                  Response
+                </button>
+              </div>
+              <span className="muted">#{chosen.index + 1}</span>
+            </div>
+          ) : null}
           {chosen?.error && chosen.error !== 'stopped' ? <p className="note">{chosen.error}</p> : null}
-          {chosen && !chosen.pending ? (
-            <MessagePane text={chosen.responseText} readOnly={false} resetKey={String(chosen.index)} />
+          {chosen && side === 'request' ? (
+            <MessagePane text={chosen.requestText} readOnly={false} resetKey={`${chosen.index}:request`} />
+          ) : chosen && !chosen.pending ? (
+            <MessagePane text={chosen.responseText} readOnly={false} resetKey={`${chosen.index}:response`} />
           ) : (
-            <p className="empty-pane">結果を選ぶと、ここに応答を表示します。</p>
+            <p className="empty-pane">{chosen ? '応答を待っています。' : '結果を選ぶと、ここにリクエストと応答を表示します。'}</p>
           )}
         </section>
       </div>

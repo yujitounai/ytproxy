@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ATTACK_LIMIT, attackPlan, attackPlanFromSets, buildPayloads, emptyPayloadSet, PAYLOAD_FILE_LIMIT, payloadLines, payloadTextFromBytes, positionCount } from '../src/shared/intruder.js'
+import { ATTACK_LIMIT, attackPlan, attackPlanFromSets, autoMarkPositions, buildPayloads, emptyPayloadSet, PAYLOAD_FILE_LIMIT, payloadLines, payloadTextFromBytes, positionCount } from '../src/shared/intruder.js'
 
 const request = 'GET /§id§ HTTP/1.1\nX-Token: §tok§\n\n'
 
@@ -148,5 +148,84 @@ describe('payload types', () => {
     expect(buildPayloads(dates({ from: '2024-02-01', to: '2024-01-01' })).ok).toBe(false)
     expect(buildPayloads(dates({ from: '2000-01-01', to: '2024-01-01' })).ok).toBe(false)
     expect(buildPayloads(dates({ format: '' })).ok).toBe(false)
+  })
+})
+
+describe('auto marking', () => {
+  it('marks query values and cookie values, not the path or names', () => {
+    const result = autoMarkPositions('GET /a/b?x=1&y=&flag&z=a%20b HTTP/1.1\nHost: h\nCookie: sid=abc; theme=dark\n\n')
+    expect(result).toEqual({
+      text: 'GET /a/b?x=§1§&y=§§&flag&z=§a%20b§ HTTP/1.1\nHost: h\nCookie: sid=§abc§; theme=§dark§\n\n',
+      count: 5,
+    })
+  })
+
+  it('marks form body values and keeps CRLF line endings', () => {
+    const result = autoMarkPositions('POST /login HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nuser=a&pass=b')
+    expect(result.text).toBe('POST /login HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nuser=§a§&pass=§b§')
+    expect(result.count).toBe(2)
+  })
+
+  it('marks JSON values but not keys', () => {
+    const result = autoMarkPositions('POST /api HTTP/1.1\nContent-Type: application/json\n\n{"name":"a \\"q\\"","n":-1.5,"ok":true,"list":["x",2],"o":{"k":null}}')
+    expect(result.text).toBe(
+      'POST /api HTTP/1.1\nContent-Type: application/json\n\n{"name":"§a \\"q\\"§","n":§-1.5§,"ok":§true§,"list":["§x§",§2§],"o":{"k":§null§}}',
+    )
+    expect(result.count).toBe(6)
+  })
+
+  it('replaces marks that are already there and reports nothing to mark', () => {
+    expect(autoMarkPositions('GET /?a=§old§ HTTP/1.1\n\n').text).toBe('GET /?a=§old§ HTTP/1.1\n\n')
+    expect(autoMarkPositions('GET /plain HTTP/1.1\nHost: h\n\n')).toEqual({ text: 'GET /plain HTTP/1.1\nHost: h\n\n', count: 0 })
+    const marked = autoMarkPositions('GET /?a=1&b=2 HTTP/1.1\n\n').text
+    expect(positionCount(marked)).toBe(2)
+  })
+
+  it('marks path segments and header values only when asked', () => {
+    const request = 'GET /api/v1/users/42?id=7 HTTP/1.1\nHost: h\nUser-Agent: curl/8\nAuthorization: Bearer t\nContent-Length: 0\nCookie: a=b\n\n'
+    expect(autoMarkPositions(request).text).toBe('GET /api/v1/users/42?id=§7§ HTTP/1.1\nHost: h\nUser-Agent: curl/8\nAuthorization: Bearer t\nContent-Length: 0\nCookie: a=§b§\n\n')
+    expect(autoMarkPositions(request, { path: true }).text).toBe(
+      'GET /§api§/§v1§/§users§/§42§?id=§7§ HTTP/1.1\nHost: h\nUser-Agent: curl/8\nAuthorization: Bearer t\nContent-Length: 0\nCookie: a=§b§\n\n',
+    )
+    expect(autoMarkPositions(request, { headers: true }).text).toBe(
+      'GET /api/v1/users/42?id=§7§ HTTP/1.1\nHost: h\nUser-Agent: §curl/8§\nAuthorization: §Bearer t§\nContent-Length: 0\nCookie: a=§b§\n\n',
+    )
+  })
+
+  it('handles an absolute-form target and a path with no query', () => {
+    expect(autoMarkPositions('GET http://h.test/a//b HTTP/1.1\n\n', { path: true }).text).toBe('GET http://h.test/§a§//§b§ HTTP/1.1\n\n')
+    expect(autoMarkPositions('GET / HTTP/1.1\n\n', { path: true })).toEqual({ text: 'GET / HTTP/1.1\n\n', count: 0 })
+    expect(autoMarkPositions('OPTIONS * HTTP/1.1\n\n', { path: true }).count).toBe(0)
+  })
+
+  it('marks multipart text parts and file names, not file contents', () => {
+    const body = [
+      '--XX',
+      'Content-Disposition: form-data; name="title"',
+      '',
+      'hello',
+      '--XX',
+      'Content-Disposition: form-data; name="f"; filename="a.png"',
+      'Content-Type: image/png',
+      '',
+      'BINARY',
+      '--XX--',
+      '',
+    ].join('\r\n')
+    const result = autoMarkPositions(`POST /up HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=XX\r\n\r\n${body}`)
+    expect(result.count).toBe(2)
+    expect(result.text).toContain('\r\n\r\n§hello§\r\n--XX')
+    expect(result.text).toContain('filename="§a.png§"')
+    expect(result.text).toContain('BINARY')
+    expect(result.text).not.toContain('§BINARY')
+  })
+
+  it('marks XML text and attribute values, not names, comments or namespaces', () => {
+    const xml = '<?xml version="1.0"?>\n<a xmlns="urn:x" id="7">\n  <!-- note -->\n  <b k=\'v\'>text</b>\n  <c><![CDATA[raw]]></c>\n  <d/>\n</a>'
+    const result = autoMarkPositions(`POST /s HTTP/1.1\nContent-Type: text/xml\n\n${xml}`)
+    expect(result.text).toBe(
+      `POST /s HTTP/1.1\nContent-Type: text/xml\n\n<?xml version="1.0"?>\n<a xmlns="urn:x" id="§7§">\n  <!-- note -->\n  <b k='§v§'>§text§</b>\n  <c><![CDATA[§raw§]]></c>\n  <d/>\n</a>`,
+    )
+    expect(result.count).toBe(4)
   })
 })
