@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { hexText, prettyText } from './format'
 
 type Mode = 'raw' | 'pretty' | 'hex'
@@ -8,6 +8,7 @@ export function MessagePane(props: {
   readOnly: boolean
   editable?: boolean
   resetKey?: string
+  mark?: string
   onChange?: (value: string) => void
 }) {
   const [mode, setMode] = useState<Mode>('raw')
@@ -32,8 +33,20 @@ export function MessagePane(props: {
       {editing ? (
         <textarea spellCheck={false} autoCorrect="off" autoCapitalize="off" value={props.text} onChange={(event) => props.onChange?.(event.target.value)} />
       ) : (
-        <pre>{shown || ' '}</pre>
+        <pre>{mode === 'raw' && props.mark ? highlight(shown, props.mark) : shown || ' '}</pre>
       )}
     </div>
+  )
+}
+
+function highlight(text: string, mark: string): ReactNode {
+  const at = mark ? text.indexOf(mark) : -1
+  if (at < 0) return text || ' '
+  return (
+    <>
+      {text.slice(0, at)}
+      <mark>{mark}</mark>
+      {text.slice(at + mark.length)}
+    </>
   )
 }

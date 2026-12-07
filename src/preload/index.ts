@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ProxySettings } from '../shared/settings.js'
-import type { AppState, BrowserCommand, BrowserTab, ExchangeDetail, HistoryHit, HistorySummary, InterceptItem, InterceptSettings, RepeatResult, UiEvent, WebSocketLog } from '../shared/types.js'
+import type { AppState, BrowserCommand, BrowserTab, ExchangeDetail, HistoryHit, HistorySummary, InterceptItem, InterceptSettings, PassiveFinding, RepeatResult, UiEvent, WebSocketLog } from '../shared/types.js'
 
 const api = {
   getState: (): Promise<AppState> => ipcRenderer.invoke('state:get'),
@@ -14,6 +14,8 @@ const api = {
   getTabs: (): Promise<BrowserTab[]> => ipcRenderer.invoke('browser:tabs'),
   applySettings: (settings: ProxySettings & { toolsOnly?: boolean }): Promise<AppState> => ipcRenderer.invoke('settings:apply', settings),
   setIntercept: (settings: InterceptSettings): Promise<AppState> => ipcRenderer.invoke('intercept:set', settings),
+  setPassiveScan: (enabled: boolean): Promise<AppState> => ipcRenderer.invoke('passive-scan:set', enabled),
+  passiveFindings: (): Promise<PassiveFinding[]> => ipcRenderer.invoke('passive-scan:list'),
   decide: (input: { id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text: string }): Promise<void> =>
     ipcRenderer.invoke('intercept:decide', input),
   release: (overrides: Array<{ id: number; direction: 'request' | 'response'; text?: string }>): Promise<AppState> =>

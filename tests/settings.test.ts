@@ -17,7 +17,7 @@ describe('proxy settings', () => {
   it('accepts IPv4, IPv6, and a port', () => {
     expect(normalizeSettings({ host: ' 127.0.0.1 ', port: '8088', ...flags })).toEqual({
       ok: true,
-      settings: { host: '127.0.0.1', port: 8088, ...flags, scope: DEFAULT_SETTINGS.scope, rules: [] },
+      settings: { host: '127.0.0.1', port: 8088, ...flags, scope: DEFAULT_SETTINGS.scope, rules: [], passiveScan: false },
     })
     expect(normalizeSettings({ host: '[::1]', port: 1, ...flags }).ok).toBe(true)
     expect(normalizeSettings({ host: '0.0.0.0', port: 65535, ...flags }).ok).toBe(true)
@@ -46,8 +46,9 @@ describe('proxy settings', () => {
     dirs.push(dir)
     const file = join(dir, 'settings.json')
     expect(readSettings(file)).toEqual(DEFAULT_SETTINGS)
-    writeSettings(file, { host: '::1', port: 8090, verifyUpstream: false, interceptRequests: true, interceptResponses: false, scope: DEFAULT_SETTINGS.scope, rules: [] })
+    writeSettings(file, { host: '::1', port: 8090, verifyUpstream: false, interceptRequests: true, interceptResponses: false, scope: DEFAULT_SETTINGS.scope, rules: [], passiveScan: true })
     expect(readSettings(file).host).toBe('::1')
+    expect(readSettings(file).passiveScan).toBe(true)
     writeFileSync(file, '{', 'utf8')
     expect(readSettings(file)).toEqual(DEFAULT_SETTINGS)
     expect(readSettings(join(dir, 'missing.json'))).toEqual(DEFAULT_SETTINGS)
@@ -58,6 +59,7 @@ describe('proxy settings', () => {
     dirs.push(dir)
     const file = join(dir, 'settings.json')
     writeFileSync(file, JSON.stringify({ host: '10.1.1.1', port: 8080, ...flags }), 'utf8')
-    expect(readSettings(file)).toMatchObject({ host: '10.1.1.1', scope: { enabled: false, rules: [] }, rules: [] })
+    expect(readSettings(file)).toMatchObject({ host: '10.1.1.1', passiveScan: false, scope: { enabled: false, rules: [] }, rules: [] })
+    expect(normalizeSettings({ host: '127.0.0.1', port: 8080, ...flags, passiveScan: 'yes' }).ok).toBe(false)
   })
 })

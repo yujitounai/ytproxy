@@ -7,6 +7,7 @@ import { writeProxyLog } from './log-file.js'
 import { readSettings, writeSettings } from './settings-file.js'
 import { discardSession, openSessionLog, type SessionLog } from './session-log.js'
 import { createBrowser } from './browser.js'
+import { createPassiveWatch } from '../features/passive-scan/watch.js'
 import { urlInScope } from '../shared/scope.js'
 import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
 import { historySummary, type AppState, type BrowserCommand, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent, type WebSocketLog } from '../shared/types.js'
@@ -43,6 +44,14 @@ const forwarded = new Map<string, true>()
 let repeatToken = 1
 let releaseToken = 1
 
+const passive = createPassiveWatch({
+  enabled: () => saved.passiveScan,
+  entries: () => session?.entries(),
+  publish(exchangeId, findings) {
+    broadcast({ type: 'passive-findings', exchangeId, findings })
+  },
+})
+
 const browser = createBrowser({
   preloadPath: resolvePreload(),
   getCaPem: () => caPem,
@@ -63,6 +72,7 @@ function state(): AppState {
     interceptResponses: intercept.responses,
     scope: saved.scope,
     rules: saved.rules,
+    passiveScan: saved.passiveScan,
     error,
   }
 }
@@ -193,7 +203,10 @@ function onChild(message: ChildMessage): void {
   }
   if (message.type === 'exchange') {
     try {
-      session?.upsert(message.detail)
+      if (session) {
+        session.upsert(message.detail)
+        if (saved.passiveScan) passive.observe(message.detail)
+      }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : '履歴の保存に失敗しました'
       publishState()
@@ -298,6 +311,7 @@ app.whenReady().then(() => {
   }
   settingsPath = join(app.getPath('userData'), 'settings.json')
   saved = readSettings(settingsPath)
+  if (saved.passiveScan) passive.setEnabled(true)
   liveHost = saved.host
   intercept = { requests: saved.interceptRequests, responses: saved.interceptResponses }
   void boot().catch((cause: unknown) => {
@@ -340,6 +354,7 @@ ipcMain.handle('history:websocket', (_event, id: unknown) => {
 })
 ipcMain.handle('history:clear', () => {
   session?.clear()
+  passive.clear()
   broadcast({ type: 'history-clear' })
 })
 ipcMain.handle('history:save', async () => {
@@ -382,6 +397,7 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
     const choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
     if (choice.response !== 1) throw new Error('外部公開をキャンセルしました')
   }
+  const passiveChanged = !toolsOnly && next.passiveScan !== saved.passiveScan
   saved = toolsOnly
     ? { ...saved, scope: next.scope, rules: next.rules }
     : {
@@ -390,11 +406,13 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
         rules: next.rules,
         interceptRequests: next.interceptRequests,
         interceptResponses: next.interceptResponses,
+        passiveScan: next.passiveScan,
       }
   if (!toolsOnly) intercept = { requests: next.interceptRequests, responses: next.interceptResponses }
   if (settingsPath) writeSettings(settingsPath, saved)
   pushTools()
   publishState()
+  if (passiveChanged) passive.setEnabled(saved.passiveScan)
   if (toolsOnly || !listenChanged) return state()
   if (!child) throw new Error('プロキシが起動していません')
   pendingSettings = next
@@ -413,6 +431,16 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
   }
   return state()
 })
+ipcMain.handle('passive-scan:set', (_event, enabled: unknown) => {
+  if (typeof enabled !== 'boolean') throw new Error('パッシブスキャンの指定が正しくありません')
+  if (enabled === saved.passiveScan) return state()
+  saved = { ...saved, passiveScan: enabled }
+  if (settingsPath) writeSettings(settingsPath, saved)
+  passive.setEnabled(enabled)
+  publishState()
+  return state()
+})
+ipcMain.handle('passive-scan:list', () => passive.list())
 ipcMain.handle('intercept:set', (_event, settings: InterceptSettings) => {
   rememberIntercept({ requests: Boolean(settings?.requests), responses: Boolean(settings?.responses) })
   return state()

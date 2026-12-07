@@ -2,10 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { EMPTY_SCOPE } from '@shared/scope'
 import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings, RepeatResult } from '@shared/types'
 import { BrowserChrome } from './BrowserChrome'
+import { type FeaturePaneId, workbenchFeatures } from './features'
 import { IntruderView } from './IntruderView'
 import { ProxyView } from './ProxyView'
 import { RepeaterView } from './RepeaterView'
 import { SettingsView } from './SettingsView'
+
+type PaneId = 'proxy' | 'repeater' | 'intruder' | 'settings' | FeaturePaneId
 
 const DEFAULT_REQUEST = 'GET / HTTP/1.1\nHost: example.com\nAccept: */*\n'
 
@@ -24,13 +27,14 @@ function Workbench() {
     interceptResponses: false,
     scope: EMPTY_SCOPE,
     rules: [],
+    passiveScan: false,
     error: null,
   })
   // 保存済みの設定を読み込むまでは設定画面を作らない(初期値のまま保存し直して上書きするのを防ぐ)。
   const [loaded, setLoaded] = useState(false)
   const [history, setHistory] = useState<HistorySummary[]>([])
   const [intercepts, setIntercepts] = useState<InterceptItem[]>([])
-  const [pane, setPane] = useState<'proxy' | 'repeater' | 'intruder' | 'settings'>('proxy')
+  const [pane, setPane] = useState<PaneId>('proxy')
   const [repeatUrl, setRepeatUrl] = useState('https://example.com/')
   const [repeatRequest, setRepeatRequest] = useState(DEFAULT_REQUEST)
   const [intruderUrl, setIntruderUrl] = useState('https://example.com/')
@@ -156,12 +160,26 @@ function Workbench() {
         <button type="button" className={pane === 'proxy' ? 'active' : ''} onClick={() => setPane('proxy')}>
           Proxy
         </button>
+        {workbenchFeatures
+          .filter((feature) => feature.place === 'after-proxy')
+          .map((feature) => (
+            <button key={feature.id} type="button" className={pane === feature.id ? 'active' : ''} onClick={() => setPane(feature.id)}>
+              {feature.label}
+            </button>
+          ))}
         <button type="button" className={pane === 'repeater' ? 'active' : ''} onClick={() => setPane('repeater')}>
           Repeater
         </button>
         <button type="button" className={pane === 'intruder' ? 'active' : ''} onClick={() => setPane('intruder')}>
           Intruder
         </button>
+        {workbenchFeatures
+          .filter((feature) => feature.place === 'tools')
+          .map((feature) => (
+            <button key={feature.id} type="button" className={pane === feature.id ? 'active' : ''} onClick={() => setPane(feature.id)}>
+              {feature.label}
+            </button>
+          ))}
         <button type="button" className={pane === 'settings' ? 'active' : ''} onClick={() => setPane('settings')}>
           Settings
         </button>
@@ -208,9 +226,17 @@ function Workbench() {
               if (next) setState(withTools(next))
             }}
             onIntercept={(settings) => void changeIntercept(settings)}
+            onPassiveScan={(enabled) => {
+              void window.webproxy?.setPassiveScan(enabled)?.then((next) => setState(withTools(next)))
+            }}
           />
         </div>
       ) : null}
+      {workbenchFeatures.map((feature) => (
+        <div key={feature.id} className={pane === feature.id ? 'pane-slot' : 'pane-slot hidden'}>
+          <feature.Pane />
+        </div>
+      ))}
       <div className={pane === 'intruder' ? 'pane-slot' : 'pane-slot hidden'}>
         <IntruderView
           key={intruderEpoch}
@@ -226,7 +252,7 @@ function Workbench() {
 }
 
 function withTools(state: AppState): AppState {
-  return { ...state, scope: state.scope ?? EMPTY_SCOPE, rules: state.rules ?? [] }
+  return { ...state, scope: state.scope ?? EMPTY_SCOPE, rules: state.rules ?? [], passiveScan: state.passiveScan ?? false }
 }
 
 function formatEndpoint(host: string, port: number): string {

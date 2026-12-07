@@ -1,26 +1,30 @@
 # ytProxy
 
-手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。0.2.0-beta.4 では、中継と専用ブラウザに加え、設定、Repeater、Intruder、履歴の検索、Scope、Match & Replace、WebSocket を扱えます。
+手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。中継と専用ブラウザに加え、設定、Repeater、Intruder、履歴の検索、Scope、Match & Replace、WebSocket を扱えます。
 
-待受の初期値は `127.0.0.1:8080` です。Settings から IP アドレスとポートを変えられます。指定したポートが使用中なら、続く 10 ポートまで順に試します。実際の待受はウィンドウ上部に出ます。上流の証明書検証と Intercept のオンオフも Settings に残り、次回の起動に引き継がれます。
+待受の初期値は `127.0.0.1:8080` です。Settings から IP アドレスとポートを変えられます。指定したポートが使用中なら、続く 10 ポートまで順に試します。実際の待受はウィンドウ上部に出ます。ループバック以外のアドレスを選ぶと、Mac の外から届くことを確認してから待受を変えます。上流の証明書検証、Intercept、Scope、Match & Replace、パッシブスキャンは Settings に残り、次回の起動に引き継がれます。
 
 ## できること
 
 - HTTP/1.1 と HTTP/2 の中継。上流が ALPN で選んだプロトコルだけを、クライアント側にも使います。HTTP/1 と HTTP/2 の変換はしません。
 - HTTP history。通信はテンポラリの SQLite に新しい順で残し、件数の上限はありません。メソッド、ステータス、拡張子、MIME、本文の検索で絞り込めます。同じ通信の更新は 1 件にまとまります。終了するとファイルごと消えます。
+- Target。同じ履歴をドメインごとに分け、選んだ通信のリクエストとレスポンスを表示します。`http` と `https`、標準でないポートは別のドメインになります。
+- 履歴の右クリック。Send to Repeater、Send to Intruder、Copy URL、Save log、Clear history があります。Save log は JSON です。拡張子が `.sqlite`、`.sqlite3`、`.db` のときは SQLite です。
 - Scope。ホストとパスの正規表現で対象を決め、履歴の表示、Intercept、Intruder の送信先に使います。
-- Match & Replace。リクエストとレスポンスのヘッダや本文を、Intercept の前に正規表現で置換します。
-- Intercept。リクエストとレスポンスを別々に止め、Forward または Drop できます。初期状態はオフです。
-- Repeater。履歴から送るか、自分で書いたリクエストを直接送れます。
-- Intruder。リクエストの中で `§` で囲んだ位置に、自分で用意したペイロードを Sniper、Battering ram、Pitchfork、Cluster bomb で送ります。リストはテキストファイルから 1 行 1 件で読み込めます。1 回の攻撃は 5000 件までです。
+- Match & Replace。リクエストとレスポンスのヘッダや本文を、Intercept の前に正規表現で置換します。Intercept がオフでも動きます。
+- Intercept。リクエストとレスポンスを別々に止め、Forward または Drop できます。止まっているものをまとめて流す Forward all があります。初期状態はオフです。
+- Repeater。履歴から送るか、自分で書いたリクエストを直接送れます。リクエスト行に書いた版で送ります。
+- Intruder。リクエストの中で `§` で囲んだ位置に、自分で用意したペイロードを Sniper、Battering ram、Pitchfork、Cluster bomb で送ります。リストはテキストファイルから 1 行 1 件で読み込めます。送り方は 1 件ずつ、または並列です。1 回の攻撃は 5000 件までです。
 - Open Browser。プロキシ経由の専用 Chromium です。タブ、戻る、進む、再読み込み、URL、DevTools、保存データの消去があります。
+- 他のブラウザ。プロキシを ytProxy の待受に向け、`http://ytproxy/` を開くと CA 証明書をダウンロードできます。
 - WebSocket。HTTP/1.1 の Upgrade と、相手が対応しているときの HTTP/2 extended CONNECT を中継します。対応していない相手では、ブラウザが開き直す HTTP/1.1 の接続を中継します。メッセージは、その握手の履歴を開くと流れます。1 接続あたり 1000 件まで、1 件の表示は 64KB までです。保存ログに入るのは握手の HTTP です。
+- パッシブスキャン。履歴に残った通信から、API キーやトークンに加え、セキュリティヘッダの不足、Cookie の属性、平文の資格情報、バージョンの出るヘッダを探します。同じドメインの同じヘッダ問題は 1 件にまとめ、結果はドメインごとに並びます。選ぶとその通信のリクエストとレスポンスを表示します。Settings と Passive scan でオンとオフを切り替えます。オフのときは新しい通信を見ません。WebSocket のフレームは見ません。新しいリクエストは出しません。
 
 専用ブラウザは QUIC を無効にしています。HTTP/3 のサイトは TCP の HTTP/2 に落ちます。HTTP/2 自体は無効にしません。
 
 ## まだないもの
 
-スキャナ、Collaborator、プラグイン、クローラ、レポート、Decoder、Comparer、Target は入っていません。ペイロードの自動生成もありません。
+パスの自動探索、Collaborator、プラグイン、クローラ、レポート、Decoder、Comparer、Target は入っていません。ペイロードの自動生成もありません。
 
 ## 起動
 
@@ -48,7 +52,7 @@ npm run dev
 
 この CA を信頼するのは、最初は専用ブラウザのセッションだけです。OS の証明書ストアには自動では入れません。
 
-他のブラウザで HTTPS を見るときは、そのブラウザのプロキシを ytProxy の待受に向け、`http://ytproxy/` を開いて CA 証明書をダウンロードします。秘密鍵は配りません。読み込むのは使うブラウザだけにしてください。`curl` では保存済みの証明書を直接渡せます。
+他のブラウザで HTTPS を見るときは、そのブラウザのプロキシを ytProxy の待受に向け、`http://ytproxy/` を開きます。`/cert` は `ytproxy-ca.cer`、`/cert.pem` は PEM です。秘密鍵は配りません。Chrome と Safari は macOS のキーチェーンを共有するので、そこに入れて信頼すると、そのユーザーの他のアプリからもこの CA が信頼されます。Firefox はブラウザ自身のストアに読み込みます。`curl` では保存済みの証明書を直接渡せます。
 
 ```sh
 curl -x http://127.0.0.1:8080 \
@@ -72,13 +76,13 @@ HTTP/2 は Node.js の HTTP/2 実装が通す範囲だけを扱います。画�
 
 | 場所 | 役割 |
 | --- | --- |
-| `src/proxy` | 待受、証明書、HTTP/1.1、HTTP/2。utility process で動きます |
-| `src/main` | ウィンドウ、CA の保存、専用ブラウザ |
+| `src/proxy` | 待受、証明書、HTTP/1.1、HTTP/2、`http://ytproxy/`。utility process で動きます |
+| `src/main` | ウィンドウ、CA の保存、専用ブラウザ、履歴 |
 | `src/preload` | 描画プロセスへ渡す限定された API |
-| `src/renderer` | 履歴、Intercept、Repeater、Intruder、ブラウザの操作部 |
+| `src/renderer` | 履歴、Intercept、Repeater、Intruder、Settings、ブラウザの操作部 |
 | `tests` | パーサとプロキシのテスト |
 
-描画プロセスは sandbox され、Node.js を直接は使いません。プロキシのポートに操作 API は出しません。
+描画プロセスは sandbox され、Node.js を直接は使いません。プロキシのポートが自分で返すのは `http://ytproxy/` の証明書ページだけで、設定や履歴の操作 API は出しません。
 
 ## ライセンス
 

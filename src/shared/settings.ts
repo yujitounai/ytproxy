@@ -9,6 +9,7 @@ export type ProxySettings = {
   interceptResponses: boolean
   scope: ScopeSettings
   rules: MatchReplaceRule[]
+  passiveScan: boolean
 }
 
 export const DEFAULT_SETTINGS: ProxySettings = {
@@ -19,6 +20,7 @@ export const DEFAULT_SETTINGS: ProxySettings = {
   interceptResponses: false,
   scope: EMPTY_SCOPE,
   rules: [],
+  passiveScan: false,
 }
 
 export function normalizeSettings(input: unknown): { ok: true; settings: ProxySettings } | { ok: false; error: string } {
@@ -38,7 +40,12 @@ export function normalizeSettings(input: unknown): { ok: true; settings: ProxySe
   if (!scope.ok) return scope
   const rules = normalizeRules(source.rules)
   if (!rules.ok) return rules
-  return { ok: true, settings: { host, port, verifyUpstream, interceptRequests, interceptResponses, scope: scope.scope, rules: rules.rules } }
+  const passiveScan = source.passiveScan === undefined ? false : normalizeFlag(source.passiveScan, 'パッシブスキャン')
+  if (typeof passiveScan !== 'boolean') return passiveScan
+  return {
+    ok: true,
+    settings: { host, port, verifyUpstream, interceptRequests, interceptResponses, scope: scope.scope, rules: rules.rules, passiveScan },
+  }
 }
 
 export function isLoopbackAddress(host: string): boolean {

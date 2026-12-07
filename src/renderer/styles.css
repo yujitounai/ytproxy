@@ -157,3 +157,27 @@ body:has(.browser-chrome) { overflow: hidden; background: transparent; }
 .results th, .results td { height: 28px; padding: 0 8px; line-height: 28px; }
 .results tr.spacer td { height: auto; padding: 0; border: 0; line-height: 0; }
 .results tr.empty-row td { height: auto; line-height: 1.45; padding: 24px 12px; }
+.scan-pane, .target-pane { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.scan-body, .target-body { display: grid; grid-template-columns: minmax(280px, 38%) 1fr; min-height: 0; flex: 1; }
+.scan-tree, .target-tree { overflow: auto; border-right: 1px solid #2c2c2c; min-height: 0; }
+.scan-host, .scan-row, .target-host, .target-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  text-align: left;
+  font-size: 12px;
+}
+.scan-host, .target-host { position: sticky; top: 0; background: #1b1b1b; font-weight: 600; padding: 6px 10px; }
+.scan-host-name, .target-host-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.scan-row, .target-row { padding: 3px 10px 3px 22px; color: #ddd; }
+.scan-row.selected, .target-row.selected { background: #2d2418; }
+.scan-method, .target-method { width: 52px; flex: none; color: #d08a3a; }
+.target-status { width: 36px; flex: none; color: #9a9a9a; }
+.scan-name { flex: none; max-width: 42%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #c8b48a; }
+.scan-detail, .target-detail { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.scan-match { margin: 0 12px; font-size: 12px; color: #f0e2c8; word-break: break-all; }
+.message mark { background: #8a5a12; color: inherit; }

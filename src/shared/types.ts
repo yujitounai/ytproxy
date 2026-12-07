@@ -79,6 +79,18 @@ export type WebSocketFrame = WebSocketBody & { direction: 'client' | 'server' }
 
 export type WebSocketLog = WebSocketFrame & { id: number }
 
+export type PassiveFinding = {
+  id: number
+  exchangeId: number
+  url: string
+  method: string
+  side: 'request' | 'response'
+  name: string
+  match: string
+  snippet: string
+  dedupeKey?: string
+}
+
 export type ProxyEvent =
   | { type: 'exchange'; detail: ExchangeDetail }
   | { type: 'intercept'; item: InterceptItem }
@@ -108,6 +120,7 @@ export type AppState = {
   interceptResponses: boolean
   scope: ScopeSettings
   rules: MatchReplaceRule[]
+  passiveScan: boolean
   error: string | null
 }
 
@@ -126,6 +139,7 @@ export type UiEvent =
   | { type: 'history-clear' }
   | { type: 'browser-tabs'; tabs: BrowserTab[] }
   | { type: 'websocket'; exchangeId: number; message: WebSocketLog }
+  | { type: 'passive-findings'; exchangeId: number; findings: PassiveFinding[] }
 
 export type BrowserCommand =
   | { type: 'back' }

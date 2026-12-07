@@ -10,6 +10,7 @@ export function SettingsView(props: {
   state: AppState
   onApply: (settings: ProxySettings, options?: { toolsOnly?: boolean }) => Promise<void>
   onIntercept: (settings: InterceptSettings) => void
+  onPassiveScan: (enabled: boolean) => void
 }) {
   const [host, setHost] = useState(props.state.host)
   const [port, setPort] = useState(String(props.state.preferredPort))
@@ -31,6 +32,7 @@ export function SettingsView(props: {
     verifyUpstream,
     interceptRequests: props.state.interceptRequests,
     interceptResponses: props.state.interceptResponses,
+    passiveScan: props.state.passiveScan,
     scope: { enabled: scopeEnabled, rules: scopeRules },
     rules: rules.filter((rule) => rule.match.trim() !== ''),
   })
@@ -61,6 +63,7 @@ export function SettingsView(props: {
             verifyUpstream: live.state.verifyUpstream,
             interceptRequests: live.state.interceptRequests,
             interceptResponses: live.state.interceptResponses,
+            passiveScan: live.state.passiveScan,
             scope: scopeToStore(scope.scope),
             rules: parsedRules.rules,
           },
@@ -85,6 +88,7 @@ export function SettingsView(props: {
         verifyUpstream,
         interceptRequests: props.state.interceptRequests,
         interceptResponses: props.state.interceptResponses,
+        passiveScan: props.state.passiveScan,
         scope: scopeToStore({ enabled: scopeEnabled, rules: scopeRules }),
         rules: rules.filter((rule) => rule.match.trim() !== ''),
       })
@@ -158,6 +162,14 @@ export function SettingsView(props: {
       <h2>他のブラウザ</h2>
       <p className="note">
         使いたいブラウザのプロキシを、上の待受アドレスとポートに向けます。そのブラウザで http://ytproxy/ を開くと、CA 証明書をダウンロードできます。秘密鍵は配りません。OS の証明書ストアには自動では入りません。
+      </p>
+      <h2>パッシブスキャン</h2>
+      <label className="check">
+        <input type="checkbox" checked={props.state.passiveScan} onChange={(event) => props.onPassiveScan(event.target.checked)} />
+        履歴に残った通信からキーとヘッダの問題を探す
+      </label>
+      <p className="note">
+        オフのときは新しい通信を見ません。オンにすると、すでに履歴にある通信も見ます。結果は Passive scan に出ます。新しいリクエストは出しません。
       </p>
       <h2>Intercept</h2>
       <label className="check">
