@@ -1,5 +1,20 @@
-import { useRef, useState, type ChangeEvent } from 'react'
-import { attackPlan, PAYLOAD_FILE_LIMIT, payloadLines, payloadTextFromBytes, positionCount, type AttackType } from '@shared/intruder'
+import { useMemo, useRef, useState, type ChangeEvent } from 'react'
+import {
+  attackPlanFromSets,
+  DATE_UNIT_LABELS,
+  buildPayloads,
+  emptyPayloadSet,
+  PAYLOAD_FILE_LIMIT,
+  payloadLines,
+  payloadTextFromBytes,
+  positionCount,
+  PROCESSING_LABELS,
+  type AttackType,
+  type DateUnit,
+  type PayloadSet,
+  type PayloadType,
+  type ProcessingKind,
+} from '@shared/intruder'
 import { urlInScope, type ScopeSettings } from '@shared/scope'
 import { MessagePane } from './MessagePane'
 
@@ -28,7 +43,7 @@ export function IntruderView(props: {
   const [mode, setMode] = useState<'single' | 'parallel'>('single')
   const [threads, setThreads] = useState('5')
   const [delay, setDelay] = useState('0')
-  const [payloads, setPayloads] = useState<string[]>([''])
+  const [sets, setSets] = useState<PayloadSet[]>([emptyPayloadSet()])
   const [payloadFiles, setPayloadFiles] = useState<string[]>([])
   const [rows, setRows] = useState<AttackRow[]>([])
   const [selected, setSelected] = useState(0)
@@ -43,6 +58,8 @@ export function IntruderView(props: {
   const runRef = useRef(0)
   const positions = positionCount(props.requestText)
   const setsNeeded = attack === 'sniper' || attack === 'battering-ram' ? 1 : Math.max(positions, 1)
+  const usedSets = useMemo(() => Array.from({ length: setsNeeded }, (_, index) => sets[index] ?? emptyPayloadSet()), [sets, setsNeeded])
+  const built = useMemo(() => usedSets.map(buildPayloads), [usedSets])
   const done = rows.filter((row) => !row.pending).length
   const chosen = rows[selected] ?? null
   const start = rows.length === 0 ? 0 : Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 8)
@@ -67,7 +84,7 @@ export function IntruderView(props: {
       setNotice('Scope の外なので送りません。Settings の対象範囲を確認してください。')
       return
     }
-    const plan = attackPlan(props.requestText, attack, payloads.slice(0, setsNeeded))
+    const plan = attackPlanFromSets(props.requestText, attack, usedSets)
     if (!plan.ok) {
       setNotice(plan.error)
       return
@@ -137,6 +154,24 @@ export function IntruderView(props: {
     stopRef.current = true
   }
 
+  function updateSet(index: number, patch: Partial<PayloadSet>) {
+    setSets((current) => {
+      const next = current.slice()
+      while (next.length <= index) next.push(emptyPayloadSet())
+      next[index] = { ...next[index], ...patch }
+      return next
+    })
+  }
+
+  function clearFileName(index: number) {
+    setPayloadFiles((current) => {
+      if (!current[index]) return current
+      const next = current.slice()
+      next[index] = ''
+      return next
+    })
+  }
+
   function openPayloadFile(index: number) {
     fileIndexRef.current = index
     const input = fileInputRef.current
@@ -163,11 +198,7 @@ export function IntruderView(props: {
       setNotice('ファイルにペイロードがありません')
       return
     }
-    setPayloads((current) => {
-      const next = current.slice()
-      next[index] = parsed.text
-      return next
-    })
+    updateSet(index, { type: 'list', text: parsed.text })
     setPayloadFiles((current) => {
       const next = current.slice()
       next[index] = file.name
@@ -240,37 +271,156 @@ export function IntruderView(props: {
             onChange={(event) => props.onChangeRequest(event.target.value)}
           />
           <div className="payloads">
-            {Array.from({ length: setsNeeded }, (_, index) => (
-              <div className="payload-set" key={index}>
-                <div className="payload-head">
-                  <span>Payload set {index + 1}</span>
-                  <button type="button" disabled={running} onClick={() => openPayloadFile(index)}>
-                    Load file
-                  </button>
-                  <span className="muted">{payloadLines(payloads[index] ?? '').length} payloads</span>
-                  {payloadFiles[index] ? <span className="muted payload-file">{payloadFiles[index]}</span> : null}
+            {usedSets.map((set, index) => {
+              const result = built[index]
+              return (
+                <div className="payload-set" key={index}>
+                  <div className="payload-head">
+                    <span>Payload set {index + 1}</span>
+                    <select
+                      value={set.type}
+                      disabled={running}
+                      onChange={(event) => updateSet(index, { type: event.target.value as PayloadType })}
+                      aria-label={`Payload set ${index + 1} の種類`}
+                    >
+                      <option value="list">Simple list</option>
+                      <option value="numbers">Numbers</option>
+                      <option value="dates">Dates</option>
+                    </select>
+                    {set.type === 'list' ? (
+                      <button type="button" disabled={running} onClick={() => openPayloadFile(index)}>
+                        Load file
+                      </button>
+                    ) : null}
+                    <span className={result?.ok ? 'muted' : 'muted payload-error'}>
+                      {result?.ok ? `${result.payloads.length} payloads` : result?.error}
+                    </span>
+                    {set.type === 'list' && payloadFiles[index] ? <span className="muted payload-file">{payloadFiles[index]}</span> : null}
+                  </div>
+                  {set.type === 'list' ? (
+                    <textarea
+                      spellCheck={false}
+                      value={set.text}
+                      disabled={running}
+                      onChange={(event) => {
+                        updateSet(index, { text: event.target.value })
+                        clearFileName(index)
+                      }}
+                    />
+                  ) : set.type === 'dates' ? (
+                    <div className="payload-numbers">
+                      {(['from', 'to', 'step'] as const).map((field) => (
+                        <label key={field}>
+                          {field === 'from' ? 'From' : field === 'to' ? 'To' : 'Step'}
+                          <input
+                            value={set.dates[field]}
+                            spellCheck={false}
+                            disabled={running}
+                            placeholder={field === 'step' ? '1' : 'yyyy-MM-dd'}
+                            onChange={(event) => updateSet(index, { dates: { ...set.dates, [field]: event.target.value } })}
+                          />
+                        </label>
+                      ))}
+                      <label>
+                        Unit
+                        <select
+                          value={set.dates.unit}
+                          disabled={running}
+                          onChange={(event) => updateSet(index, { dates: { ...set.dates, unit: event.target.value as DateUnit } })}
+                        >
+                          {(Object.keys(DATE_UNIT_LABELS) as DateUnit[]).map((unit) => (
+                            <option key={unit} value={unit}>
+                              {DATE_UNIT_LABELS[unit]}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label>
+                        Format
+                        <input
+                          value={set.dates.format}
+                          spellCheck={false}
+                          disabled={running}
+                          title="yyyy, yy, MM, M, dd, d が使えます。'T' のように引用符で囲むと、そのまま出ます。"
+                          onChange={(event) => updateSet(index, { dates: { ...set.dates, format: event.target.value } })}
+                        />
+                      </label>
+                    </div>
+                  ) : (
+                    <div className="payload-numbers">
+                      {(['from', 'to', 'step', 'minDigits'] as const).map((field) => (
+                        <label key={field}>
+                          {field === 'minDigits' ? 'Min digits' : field === 'from' ? 'From' : field === 'to' ? 'To' : 'Step'}
+                          <input
+                            value={set.numbers[field]}
+                            inputMode="numeric"
+                            spellCheck={false}
+                            disabled={running}
+                            onChange={(event) => updateSet(index, { numbers: { ...set.numbers, [field]: event.target.value } })}
+                          />
+                        </label>
+                      ))}
+                      <label>
+                        Base
+                        <select
+                          value={set.numbers.radix}
+                          disabled={running}
+                          onChange={(event) => updateSet(index, { numbers: { ...set.numbers, radix: event.target.value === '16' ? '16' : '10' } })}
+                        >
+                          <option value="10">Decimal</option>
+                          <option value="16">Hex</option>
+                        </select>
+                      </label>
+                    </div>
+                  )}
+                  <div className="payload-steps">
+                    {set.steps.map((step, stepIndex) => (
+                      <div className="payload-step" key={stepIndex}>
+                        <span className="muted">{stepIndex + 1}.</span>
+                        <select
+                          value={step.kind}
+                          disabled={running}
+                          onChange={(event) =>
+                            updateSet(index, { steps: set.steps.map((item, at) => (at === stepIndex ? { ...item, kind: event.target.value as ProcessingKind } : item)) })
+                          }
+                        >
+                          {(Object.keys(PROCESSING_LABELS) as ProcessingKind[]).map((kind) => (
+                            <option key={kind} value={kind}>
+                              {PROCESSING_LABELS[kind]}
+                            </option>
+                          ))}
+                        </select>
+                        {step.kind === 'prefix' || step.kind === 'suffix' ? (
+                          <input
+                            value={step.value}
+                            spellCheck={false}
+                            disabled={running}
+                            onChange={(event) =>
+                              updateSet(index, { steps: set.steps.map((item, at) => (at === stepIndex ? { ...item, value: event.target.value } : item)) })
+                            }
+                          />
+                        ) : null}
+                        <button
+                          type="button"
+                          disabled={running}
+                          aria-label="この変換を削除"
+                          onClick={() => updateSet(index, { steps: set.steps.filter((_, at) => at !== stepIndex) })}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                    <button
+                      type="button"
+                      disabled={running}
+                      onClick={() => updateSet(index, { steps: [...set.steps, { kind: 'prefix', value: '' }] })}
+                    >
+                      Add processing
+                    </button>
+                  </div>
                 </div>
-                <textarea
-                  spellCheck={false}
-                  value={payloads[index] ?? ''}
-                  disabled={running}
-                  onChange={(event) => {
-                    const value = event.target.value
-                    setPayloads((current) => {
-                      const next = current.slice()
-                      next[index] = value
-                      return next
-                    })
-                    setPayloadFiles((current) => {
-                      if (!current[index]) return current
-                      const next = current.slice()
-                      next[index] = ''
-                      return next
-                    })
-                  }}
-                />
-              </div>
-            ))}
+              )
+            })}
             <input ref={fileInputRef} type="file" hidden onChange={(event) => void onPayloadFile(event)} />
           </div>
         </section>

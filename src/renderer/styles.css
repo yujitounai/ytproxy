@@ -150,6 +150,12 @@ body:has(.browser-chrome) { overflow: hidden; background: transparent; }
 .payload-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .payload-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .payloads textarea { min-height: 72px; flex: none; }
+.payload-error { color: #e5736b; }
+.payload-numbers { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+.payload-numbers label { display: flex; flex-direction: column; gap: 2px; font-size: 11px; }
+.payload-numbers input { width: 84px; }
+.payload-steps { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
+.payload-step { display: flex; align-items: center; gap: 6px; }
 .threads { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #aaa; }
 .threads input { flex: none; width: 64px; }
 .threads select { background: #101010; border: 1px solid #343434; border-radius: 6px; padding: 4px 8px; color: inherit; }
