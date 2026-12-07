@@ -2,7 +2,7 @@ import { PassThrough } from 'node:stream'
 import zlib from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { ByteQueue } from '../src/proxy/queue.js'
-import { decodeForDisplay, forwardHead, parseHead, readBody, requestBodyMode, responseBodyMode } from '../src/proxy/http.js'
+import { decodeForDisplay, dropWebSocketExtensions, forwardHead, parseHead, readBody, requestBodyMode, responseBodyMode } from '../src/proxy/http.js'
 
 describe('HTTP messages', () => {
   it('keeps header order, case, and duplicates', () => {
@@ -87,5 +87,15 @@ describe('HTTP messages', () => {
     const pending = queue.readHeaderBlock()
     stream.destroy(new Error('response timeout'))
     await expect(pending).rejects.toThrow('response timeout')
+  })
+})
+
+describe('websocket extensions', () => {
+  it('removes permessage-deflate offers and leaves other headers alone', () => {
+    const head = Buffer.from('GET /chat HTTP/1.1\r\nHost: a.test\r\nUpgrade: websocket\r\nSec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\nSec-WebSocket-Key: abc')
+    const out = dropWebSocketExtensions(head).toString('latin1')
+    expect(out).toBe('GET /chat HTTP/1.1\r\nHost: a.test\r\nUpgrade: websocket\r\nSec-WebSocket-Key: abc')
+    const plain = Buffer.from('GET / HTTP/1.1\r\nHost: a.test')
+    expect(dropWebSocketExtensions(plain)).toBe(plain)
   })
 })

@@ -41,6 +41,12 @@ describe('passive scan', () => {
     expect(hits[1]?.snippet).toContain('PRIVATE KEY')
   })
 
+  it('finds Stripe live and restricted keys', () => {
+    const body = (prefix: string) => `${prefix}_live_${'a1B2c3D4'.repeat(3)}`
+    const hits = scanExchange(detail(6, '', `${body('sk')} ${body('rk')}`))
+    expect(hits.filter((hit) => hit.name === 'Stripe API キー')).toHaveLength(2)
+  })
+
   it('does not record a private address or the word Credentials', () => {
     const hits = scanExchange(detail(1, '', 'HTTP/1.1 200 OK\n\n192.168.0.1 "Credentials" 4gtoken'))
     expect(hits).toEqual([])
@@ -58,6 +64,7 @@ describe('passive scan', () => {
       publish: (exchangeId, findings) => published.push([exchangeId, findings]),
     })
     watch.observe(detail(9, '', aws))
+    await flush(2)
     expect(published).toEqual([])
     enabled = true
     watch.setEnabled(true)
@@ -65,6 +72,7 @@ describe('passive scan', () => {
     expect(published.map(([id]) => id)).toEqual([2, 1])
     expect(watch.list().map((item) => item.exchangeId)).toEqual([2])
     watch.observe(detail(2, '', 'gone'))
+    await flush(2)
     expect(watch.list()).toEqual([])
     expect(published.at(-1)).toEqual([2, []])
   })
@@ -117,7 +125,7 @@ describe('passive scan', () => {
     expect(clear.map((hit) => hit.name)).toEqual(['平文の Authorization', '平文の Cookie'])
   })
 
-  it('keeps one copy of a header issue per host, on the newest exchange', () => {
+  it('keeps one copy of a header issue per host, on the newest exchange', async () => {
     let enabled = true
     const watch = createPassiveWatch({
       enabled: () => enabled,
@@ -132,8 +140,19 @@ describe('passive scan', () => {
     watch.observe(page(1))
     watch.observe(page(4))
     watch.observe(page(3, 'https://app.example:8443/'))
+    await flush(2)
     const hsts = watch.list().filter((item) => item.name === 'Strict-Transport-Security がない')
     expect(hsts.map((item) => item.exchangeId).sort()).toEqual([3, 4])
+  })
+
+  it('skips an exchange that has no response yet and scans it once it finishes', async () => {
+    const watch = createPassiveWatch({ enabled: () => true, entries: () => undefined, publish: () => {} })
+    watch.observe({ ...detail(5, '', ''), status: null, responseText: `token ${aws}` })
+    await flush(2)
+    expect(watch.list()).toEqual([])
+    watch.observe(detail(5, '', `token ${aws}`))
+    await flush(2)
+    expect(watch.list().map((item) => item.exchangeId)).toEqual([5])
   })
 
   it('groups findings by host and keeps a non-default port', () => {

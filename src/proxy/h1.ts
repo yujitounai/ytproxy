@@ -10,6 +10,7 @@ import {
   describeRequest,
   expectsContinue,
   formatMessage,
+  dropWebSocketExtensions,
   forwardHead,
   headerValue,
   isRewritableContentType,
@@ -174,7 +175,8 @@ async function handleRequest(input: {
   hooks: ProxyHooks
   ensureUpstream: (host: string, port: number) => Promise<Upstream>
 }): Promise<RequestOutcome> {
-  const parsed = parseHead(input.head)
+  const head = dropWebSocketExtensions(input.head)
+  const parsed = parseHead(head)
   const requestLine = splitRequestLine(parsed.startLine)
   if (requestLine.method.toUpperCase() === 'CONNECT') {
     input.client.end(writeSimpleResponse(400, 'Bad Request', 'CONNECT is only accepted as the first request'))
@@ -185,7 +187,7 @@ async function handleRequest(input: {
   const mode = requestBodyMode(parsed.headers)
   const started = Date.now()
   const id = input.hooks.nextId()
-  const headToSend = Buffer.concat([forwardHead(input.head), Buffer.from('\r\n\r\n')])
+  const headToSend = Buffer.concat([forwardHead(head), Buffer.from('\r\n\r\n')])
   const large = isLarge(mode)
   const holdRequest = shouldHold(input.hooks, 'request', target.url, large)
   const rewriteRequest = activeRules(input.hooks, 'request')

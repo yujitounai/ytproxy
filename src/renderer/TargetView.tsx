@@ -1,7 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { groupHistoryByOrigin, mergeSummaries, requestPath } from '../features/sitemap/group'
 import type { ExchangeDetail, HistorySummary } from '@shared/types'
 import { MessagePane } from './MessagePane'
+
+// 詳細は大きいので、直近の数十件だけ覚える。
+const DETAIL_CACHE_LIMIT = 40
+
+function rememberDetail(cache: Map<number, ExchangeDetail | null>, id: number, detail: ExchangeDetail | null): void {
+  cache.delete(id)
+  cache.set(id, detail)
+  while (cache.size > DETAIL_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
 
 export function TargetView() {
   const [history, setHistory] = useState<HistorySummary[]>([])
@@ -35,8 +48,8 @@ export function TargetView() {
     return unsub
   }, [])
 
-  const groups = groupHistoryByOrigin(history)
-  const current = history.find((item) => item.id === selected) ?? null
+  const groups = useMemo(() => groupHistoryByOrigin(history), [history])
+  const current = useMemo(() => history.find((item) => item.id === selected) ?? null, [history, selected])
 
   useEffect(() => {
     if (history.length === 0) {
@@ -44,8 +57,8 @@ export function TargetView() {
       return
     }
     if (selected !== null && history.some((item) => item.id === selected)) return
-    setSelected(groupHistoryByOrigin(history)[0]?.requests[0]?.id ?? null)
-  }, [history, selected])
+    setSelected(groups[0]?.requests[0]?.id ?? null)
+  }, [history, groups, selected])
 
   useEffect(() => {
     if (!current) {
@@ -62,7 +75,7 @@ export function TargetView() {
     void window.webproxy?.getHistoryItem(current.id).then((item) => {
       if (cancel) return
       const stored = item ?? null
-      cache.current.set(current.id, stored)
+      rememberDetail(cache.current, current.id, stored)
       setDetail(stored)
     })
     return () => {

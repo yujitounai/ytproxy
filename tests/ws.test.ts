@@ -29,9 +29,39 @@ describe('client hello', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()))
     expect(protocols).toEqual(['http/1.1'])
   })
+
+  it('gives up when the client closes before sending a hello', async () => {
+    const result = await new Promise<string>((resolve) => {
+      const server = net.createServer((socket) => {
+        readClientHelloRecord(socket).then(
+          () => resolve('read'),
+          (error: Error) => resolve(error.message),
+        )
+      })
+      server.listen(0, '127.0.0.1', () => {
+        const address = server.address()
+        if (!address || typeof address === 'string') return
+        const client = net.connect(address.port, '127.0.0.1', () => client.destroy())
+        client.on('close', () => setTimeout(() => server.close(), 50))
+      })
+    })
+    expect(result).toBe('client closed before TLS hello')
+  })
 })
 
 describe('websocket frames', () => {
+  it('stops collecting a fragmented message at the display limit', () => {
+    const frames = collect()
+    const piece = Buffer.alloc(100, 0x61)
+    const fragment = (first: number, payload: Buffer) => Buffer.concat([Buffer.from([first, payload.length]), payload])
+    frames.parser.push(fragment(0x01, piece))
+    for (let count = 0; count < 2000; count += 1) frames.parser.push(fragment(0x00, piece))
+    frames.parser.push(fragment(0x80, Buffer.from('end')))
+    expect(frames.list).toHaveLength(1)
+    expect(frames.list[0]?.text.length).toBe(WS_TEXT_LIMIT)
+    expect(frames.list[0]).toMatchObject({ truncated: true, length: 2001 * 100 + 3 })
+  })
+
   it('unmasks a client text frame without changing the bytes that are forwarded', () => {
     const frame = maskedFrame(0x1, Buffer.from('hello'))
     const copy = Buffer.from(frame)

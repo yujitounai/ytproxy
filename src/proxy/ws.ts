@@ -4,6 +4,8 @@ import type { WebSocketBody } from '../shared/types.js'
 // 表示用。これを超えてもフレーム自体は切らずに中継する。
 export const WS_TEXT_LIMIT = 64 * 1024
 const MAX_PAYLOAD = 16 * 1024 * 1024
+// 展開後の上限。圧縮爆弾でメモリを使い切らないようにする。
+const INFLATE_LIMIT = 4 * 1024 * 1024
 const DEFLATE_TAIL = Buffer.from([0x00, 0x00, 0xff, 0xff])
 
 type Payload = {
@@ -24,6 +26,7 @@ type OpenMessage = {
   compressed: boolean
   chunks: Buffer[]
   length: number
+  kept: number
   truncated: boolean
 }
 
@@ -51,7 +54,18 @@ export function createFrameParser(onFrame: (frame: WebSocketBody) => void): { pu
     }
     if (opcode === 0) {
       if (!open) return
-      open.chunks.push(...frame.chunks)
+      // 断片の合計も表示上限で止める。fin が来ない巨大メッセージでメモリを増やさない。
+      for (const piece of frame.chunks) {
+        const room = WS_TEXT_LIMIT - open.kept
+        if (room <= 0) {
+          open.truncated = true
+          break
+        }
+        const kept = piece.length > room ? piece.subarray(0, room) : piece
+        open.chunks.push(kept)
+        open.kept += kept.length
+        if (kept.length < piece.length) open.truncated = true
+      }
       open.length += frame.declared
       open.truncated = open.truncated || frame.truncated
       if (frame.fin) {
@@ -73,6 +87,7 @@ export function createFrameParser(onFrame: (frame: WebSocketBody) => void): { pu
         compressed: frame.rsv1,
         chunks: [...frame.chunks],
         length: frame.declared,
+        kept: frame.chunks.reduce((sum, piece) => sum + piece.length, 0),
         truncated: frame.truncated,
       }
       return
@@ -160,7 +175,7 @@ export function relayWebSocket(
     const pipe = (from: RelaySide, to: RelaySide, parser: ReturnType<typeof createFrameParser>) => {
       from.on('data', (chunk) => {
         const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-        parser.push(bytes)
+        safePush(parser, bytes)
         try {
           if (!to.write(bytes)) from.pause()
         } catch {
@@ -211,11 +226,20 @@ export function relayWebSocket(
 
 function forwardPending(bytes: Buffer | undefined, parser: { push(chunk: Buffer): void }, destination: RelaySide): boolean {
   if (!bytes?.length) return false
-  parser.push(bytes)
+  safePush(parser, bytes)
   try {
     return !destination.write(bytes)
   } catch {
     return true
+  }
+}
+
+// 表示用の解析が失敗しても、中継そのものは止めない。
+function safePush(parser: { push(chunk: Buffer): void }, bytes: Buffer): void {
+  try {
+    parser.push(bytes)
+  } catch {
+    // 解析できないフレームは表示だけ諦める。
   }
 }
 
@@ -319,7 +343,7 @@ function presentControl(opcode: number, bytes: Buffer, length: number, truncated
 function inflateMessage(payload: Buffer): Buffer | null {
   try {
     // permessage-deflate はメッセージ末尾の空ブロックを外して送る。戻してから sync flush で解く。
-    return inflateRawSync(Buffer.concat([payload, DEFLATE_TAIL]), { finishFlush: constants.Z_SYNC_FLUSH })
+    return inflateRawSync(Buffer.concat([payload, DEFLATE_TAIL]), { finishFlush: constants.Z_SYNC_FLUSH, maxOutputLength: INFLATE_LIMIT })
   } catch {
     return null
   }

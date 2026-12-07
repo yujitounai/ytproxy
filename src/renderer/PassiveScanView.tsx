@@ -1,7 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { findingPath, groupFindingsByHost } from '../features/passive-scan/group'
 import type { ExchangeDetail, PassiveFinding } from '@shared/types'
 import { MessagePane } from './MessagePane'
+
+// 詳細は大きいので、直近の数十件だけ覚える。
+const DETAIL_CACHE_LIMIT = 40
+
+function rememberDetail(cache: Map<number, ExchangeDetail | null>, id: number, detail: ExchangeDetail | null): void {
+  cache.delete(id)
+  cache.set(id, detail)
+  while (cache.size > DETAIL_CACHE_LIMIT) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
 
 export function PassiveScanView() {
   const [enabled, setEnabled] = useState(false)
@@ -40,16 +53,18 @@ export function PassiveScanView() {
     return unsub
   }, [])
 
+  const groups = useMemo(() => groupFindingsByHost(findings), [findings])
+  const current = useMemo(() => findings.find((item) => item.id === selected) ?? null, [findings, selected])
+
   useEffect(() => {
     if (findings.length === 0) {
       setSelected(null)
       return
     }
-    if (!findings.some((item) => item.id === selected)) setSelected(findings[0].id)
-  }, [findings, selected])
-
-  const current = findings.find((item) => item.id === selected) ?? null
-  const groups = groupFindingsByHost(findings)
+    if (current) return
+    // 画面の先頭に見える行を選ぶ。
+    setSelected(groups[0]?.findings[0]?.id ?? null)
+  }, [findings, groups, current])
 
   useEffect(() => {
     if (!current) {
@@ -66,7 +81,7 @@ export function PassiveScanView() {
     void window.webproxy?.getHistoryItem(current.exchangeId).then((item) => {
       if (cancel) return
       const stored = item ?? null
-      cache.current.set(current.exchangeId, stored)
+      rememberDetail(cache.current, current.exchangeId, stored)
       setDetail(stored)
     })
     return () => {

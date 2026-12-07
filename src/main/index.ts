@@ -203,13 +203,15 @@ function onChild(message: ChildMessage): void {
   }
   if (message.type === 'exchange') {
     try {
-      if (session) {
-        session.upsert(message.detail)
-        if (saved.passiveScan) passive.observe(message.detail)
-      }
+      if (session) session.upsert(message.detail)
     } catch (cause) {
       error = cause instanceof Error ? cause.message : '履歴の保存に失敗しました'
       publishState()
+    }
+    try {
+      if (session && saved.passiveScan) passive.observe(message.detail)
+    } catch (cause) {
+      console.error('[passive-scan]', cause)
     }
     broadcast({ type: 'exchange', summary: historySummary(message.detail) })
     return

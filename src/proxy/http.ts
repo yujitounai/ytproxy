@@ -171,6 +171,15 @@ export function responseBodyMode(headers: HeaderField[], method: string, status:
   return { type: 'close' }
 }
 
+// permessage-deflate を交渉させない。圧縮されたフレームは文脈を引き継ぐので、1 件ずつでは読めない。
+// 検査用なので、中身が見えることを優先して拡張の申し出は外して送る。
+export function dropWebSocketExtensions(head: Buffer): Buffer {
+  const parsed = parseHead(head)
+  const headers = parsed.headers.filter((header) => header.name.toLowerCase() !== 'sec-websocket-extensions')
+  if (headers.length === parsed.headers.length) return head
+  return Buffer.from(serializeHead(parsed.startLine, headers), 'latin1')
+}
+
 export function forwardHead(head: Buffer): Buffer {
   const parsed = parseHead(head)
   const request = splitRequestLine(parsed.startLine)

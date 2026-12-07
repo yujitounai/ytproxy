@@ -67,6 +67,7 @@ export async function startProxy(options: {
   let closed = false
   const wsCounts = new Map<number, number>()
   const WS_MESSAGE_LIMIT = 1000
+  const WS_COUNT_KEEP = 2000
 
   const emit = (event: ProxyEvent) => {
     for (const listener of listeners) listener(event)
@@ -79,8 +80,23 @@ export async function startProxy(options: {
     emit: (detail) => emit({ type: 'exchange', detail }),
     socketMessage(exchangeId, message) {
       const count = wsCounts.get(exchangeId) ?? 0
-      if (count >= WS_MESSAGE_LIMIT) return
+      if (count > WS_MESSAGE_LIMIT) return
+      // 古い接続の数え直しを残さない。
+      wsCounts.delete(exchangeId)
       wsCounts.set(exchangeId, count + 1)
+      while (wsCounts.size > WS_COUNT_KEEP) {
+        const oldest = wsCounts.keys().next().value
+        if (oldest === undefined) break
+        wsCounts.delete(oldest)
+      }
+      if (count === WS_MESSAGE_LIMIT) {
+        emit({
+          type: 'websocket',
+          exchangeId,
+          message: { direction: message.direction, kind: 'text', text: `[${WS_MESSAGE_LIMIT} 件を超えたので、これ以降は記録しません]`, length: 0, truncated: true },
+        })
+        return
+      }
       emit({ type: 'websocket', exchangeId, message })
     },
     hold: (item, watch) => {
@@ -199,23 +215,29 @@ export async function startProxy(options: {
     socket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
     upstream.on('error', () => {})
     let clientTls: tls.TLSSocket
+    let stage = 'client TLS failed'
     try {
       // ブラウザは、相手が HTTP/2 の WebSocket に対応していないと http/1.1 だけを提示して接続し直す。
       // そのときは上流も HTTP/1.1 で開き直し、プロトコルを変換しない。
+      stage = 'client hello failed'
       const hello = await readClientHelloRecord(socket)
       const offered = alpnFromClientHello(hello)
       if (offered && offered.length > 0 && !offered.includes(selected) && offered.includes('http/1.1') && selected === 'h2') {
+        stage = 'upstream reconnect failed'
         upstream.destroy()
         upstream = await openTls(target.host, target.port, rejectUnauthorized, ['http/1.1'])
         upstream.on('error', () => {})
         selected = 'http/1.1'
       }
+      stage = 'client TLS failed'
       if (hello.length) socket.unshift(hello)
       clientTls = await acceptTls(socket, contextFor(target.host), selected)
     } catch (error) {
+      // どの段階で失敗しても、両側の接続を閉じて枠を空ける。
       upstream.destroy()
-      const message = error instanceof Error ? error.message : 'client TLS failed'
-      emit({ type: 'exchange', detail: exchangeError(id, 'CONNECT', url, message, started) })
+      socket.destroy()
+      const detail = error instanceof Error ? error.message : ''
+      emit({ type: 'exchange', detail: exchangeError(id, 'CONNECT', url, detail ? `${stage}: ${detail}` : stage, started) })
       return
     }
     if (clientTls.alpnProtocol === 'h2') await serveHttp2(clientTls, upstream, target.host, target.port, hooks())

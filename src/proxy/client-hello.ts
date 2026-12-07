@@ -15,6 +15,11 @@ export function readClientHelloRecord(socket: Socket): Promise<Buffer> {
       clearTimeout(timer)
       socket.off('data', onData)
       socket.off('error', onError)
+      socket.off('close', onClose)
+    }
+    const onClose = () => {
+      cleanup()
+      reject(new Error('client closed before TLS hello'))
     }
     const onError = (error: Error) => {
       cleanup()
@@ -34,6 +39,7 @@ export function readClientHelloRecord(socket: Socket): Promise<Buffer> {
     }
     socket.on('data', onData)
     socket.on('error', onError)
+    socket.on('close', onClose)
     // CONNECT を読んだ時点でソケットは止まっている。data を受け取るために流す。
     socket.resume()
   })

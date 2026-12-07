@@ -16,7 +16,7 @@ const PATTERNS: { name: string; source: string }[] = [
   { name: 'GitHub トークン', source: '(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,}|[A-Za-z0-9_-]{1,64}:[A-Za-z0-9_-]{8,128}@github\\.com' },
   { name: 'JSON Web Token', source: 'eyJ[A-Za-z0-9_-]{10,400}\\.eyJ[A-Za-z0-9_-]{10,400}\\.[A-Za-z0-9_-]{10,400}' },
   { name: 'Yahoo! JAPAN Client ID', source: 'dj0[A-Za-z0-9]{52}-' },
-  { name: 'Stripe API キー', source: 'sk_(?:live|test|rk_live)_[0-9a-zA-Z]{24,}' },
+  { name: 'Stripe API キー', source: '(?:sk|rk)_(?:live|test)_[0-9a-zA-Z]{24,}' },
   { name: 'SendGrid API キー', source: 'SG\\.[0-9A-Za-z_-]{22}\\.[0-9A-Za-z_-]{43}' },
   { name: 'OpenAI API キー', source: 'sk-(?:proj-[A-Za-z0-9_-]{40,}|[A-Za-z0-9]{20}T3BlbkFJ[A-Za-z0-9]{20})' },
 ]

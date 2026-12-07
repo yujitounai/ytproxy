@@ -16,6 +16,8 @@ import {
 } from './http.js'
 import type { ProxyHooks } from './h1.js'
 
+const SETTINGS_WAIT_MS = 5000
+
 export function serveHttp2(clientSocket: TLSSocket, upstreamSocket: TLSSocket, host: string, port: number, hooks: ProxyHooks): Promise<void> {
   const origin = `https://${host.includes(':') ? `[${host}]` : host}:${port}`
   const upstream = http2.connect(origin, {
@@ -25,8 +27,13 @@ export function serveHttp2(clientSocket: TLSSocket, upstreamSocket: TLSSocket, h
   upstream.on('error', () => {})
   let server: ReturnType<typeof http2.createServer> | null = null
   // connect の時点では SETTINGS_ENABLE_CONNECT_PROTOCOL がまだ反映されていない。
+  // SETTINGS を返さない上流でクライアントを待たせ続けないよう、時間で切り上げる。
   const settingsReady = new Promise<void>((resolve) => {
-    upstream.once('remoteSettings', () => resolve())
+    const timer = setTimeout(resolve, SETTINGS_WAIT_MS)
+    upstream.once('remoteSettings', () => {
+      clearTimeout(timer)
+      resolve()
+    })
   })
   const startServer = () => {
     if (server) return
@@ -520,14 +527,14 @@ function websocketHeaders(headers: IncomingHttpHeaders): OutgoingHttpHeaders {
   for (const [name, value] of Object.entries(headers)) {
     if (value === undefined || name.startsWith(':')) continue
     const lower = name.toLowerCase()
-    if (['host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'content-length'].includes(lower)) continue
+    if (['host', 'connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'content-length', 'sec-websocket-extensions'].includes(lower)) continue
     out[name] = value
   }
   return out
 }
 
 function handshakeFields(headers: IncomingHttpHeaders): HeaderField[] {
-  const fields = fieldsFrom(headers)
+  const fields = fieldsFrom(headers).filter((field) => field.name.toLowerCase() !== 'sec-websocket-extensions')
   if (headers[':authority'] && !fields.some((field) => field.name.toLowerCase() === 'host')) {
     fields.unshift({ name: 'Host', value: String(headers[':authority']) })
   }
@@ -604,7 +611,7 @@ function emit(
 function presentRequest(headers: IncomingHttpHeaders, body: Buffer, truncated: boolean): { text: string; readOnly: boolean } {
   const method = String(headers[':method'] ?? 'GET')
   const pathValue = String(headers[':path'] ?? '/')
-  const fields = fieldsFrom(headers)
+  const fields = fieldsFrom(headers).filter((field) => field.name.toLowerCase() !== 'sec-websocket-extensions')
   if (headers[':authority'] && !fields.some((field) => field.name.toLowerCase() === 'host')) {
     fields.unshift({ name: 'Host', value: String(headers[':authority']) })
   }
