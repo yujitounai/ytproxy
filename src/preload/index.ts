@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { ProxySettings } from '../shared/settings.js'
-import type { AppState, BrowserCommand, BrowserTab, ExchangeDetail, HistoryHit, HistorySummary, InterceptItem, InterceptSettings, PassiveFinding, RepeatResult, UiEvent, WebSocketLog } from '../shared/types.js'
+import type { AppState, BrowserAuthPrompt, BrowserCommand, BrowserTab, ExchangeDetail, HistoryHit, HistorySummary, InterceptItem, InterceptSettings, PassiveFinding, RepeatResult, UiEvent, WebSocketLog } from '../shared/types.js'
 
 const api = {
   getState: (): Promise<AppState> => ipcRenderer.invoke('state:get'),
@@ -24,6 +24,9 @@ const api = {
     ipcRenderer.invoke('repeat', input),
   openBrowser: (): Promise<void> => ipcRenderer.invoke('browser:open'),
   browser: (command: BrowserCommand): Promise<void> => ipcRenderer.invoke('browser:command', command),
+  currentBrowserAuth: (): Promise<BrowserAuthPrompt | null> => ipcRenderer.invoke('browser:auth-current'),
+  replyBrowserAuth: (reply: { id: number; username: string; password: string } | { id: number; cancel: true }): Promise<void> =>
+    ipcRenderer.invoke('browser:auth-reply', reply),
   onEvent: (listener: (event: UiEvent) => void): (() => void) => {
     const wrapped = (_event: unknown, payload: UiEvent) => listener(payload)
     ipcRenderer.on('ui-event', wrapped)

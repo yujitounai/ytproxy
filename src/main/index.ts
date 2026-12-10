@@ -59,6 +59,9 @@ const browser = createBrowser({
   loadChrome(window) {
     loadRenderer(window, 'browser')
   },
+  loadAuth(window) {
+    loadRenderer(window, 'auth')
+  },
   broadcast,
 })
 
@@ -261,7 +264,7 @@ function createMainWindow(): void {
   loadRenderer(mainWindow, 'app')
 }
 
-function loadRenderer(window: BrowserWindow, view: 'app' | 'browser'): void {
+function loadRenderer(window: BrowserWindow, view: 'app' | 'browser' | 'auth'): void {
   window.webContents.on('did-finish-load', () => {
     if (!window.isDestroyed()) window.webContents.send('ui-event', { type: 'state', state: state() })
   })
@@ -509,3 +512,17 @@ ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; sou
 ipcMain.handle('browser:open', () => browser.open())
 ipcMain.handle('browser:tabs', () => browser.tabs())
 ipcMain.handle('browser:command', (_event, command: BrowserCommand) => browser.command(command))
+ipcMain.handle('browser:auth-current', () => browser.currentAuth())
+ipcMain.handle('browser:auth-reply', (event, reply: unknown) => {
+  if (!reply || typeof reply !== 'object') return
+  const id = (reply as { id?: unknown }).id
+  if (typeof id !== 'number') return
+  if ('cancel' in reply && (reply as { cancel?: unknown }).cancel === true) {
+    browser.answerAuth(event.sender.id, id, null, null)
+    return
+  }
+  const username = (reply as { username?: unknown }).username
+  const password = (reply as { password?: unknown }).password
+  if (typeof username !== 'string' || typeof password !== 'string') return
+  browser.answerAuth(event.sender.id, id, username, password)
+})

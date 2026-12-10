@@ -131,6 +131,16 @@ export type BrowserTab = {
   active: boolean
 }
 
+export type BrowserAuthPrompt = {
+  id: number
+  url: string
+  host: string
+  port: number
+  realm: string
+  scheme: string
+  isProxy: boolean
+}
+
 export type UiEvent =
   | { type: 'state'; state: AppState }
   | { type: 'exchange'; summary: HistorySummary }
@@ -138,6 +148,7 @@ export type UiEvent =
   | { type: 'intercept-sync'; items: InterceptItem[] }
   | { type: 'history-clear' }
   | { type: 'browser-tabs'; tabs: BrowserTab[] }
+  | { type: 'browser-auth'; prompt: BrowserAuthPrompt }
   | { type: 'websocket'; exchangeId: number; message: WebSocketLog }
   | { type: 'passive-findings'; exchangeId: number; findings: PassiveFinding[] }
 

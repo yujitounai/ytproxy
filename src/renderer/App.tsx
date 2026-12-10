@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { EMPTY_SCOPE } from '@shared/scope'
 import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings, RepeatResult } from '@shared/types'
+import { BrowserAuth } from './BrowserAuth'
 import { BrowserChrome } from './BrowserChrome'
 import { type FeaturePaneId, workbenchFeatures } from './features'
 import { IntruderView } from './IntruderView'
@@ -13,7 +14,9 @@ type PaneId = 'proxy' | 'repeater' | 'intruder' | 'settings' | FeaturePaneId
 const DEFAULT_REQUEST = 'GET / HTTP/1.1\nHost: example.com\nAccept: */*\n'
 
 export function App() {
-  if (new URLSearchParams(window.location.search).get('view') === 'browser') return <BrowserChrome />
+  const view = new URLSearchParams(window.location.search).get('view')
+  if (view === 'browser') return <BrowserChrome />
+  if (view === 'auth') return <BrowserAuth />
   return <Workbench />
 }
 

@@ -1,7 +1,8 @@
 import { X509Certificate } from 'node:crypto'
 import net from 'node:net'
 import { BrowserWindow, WebContentsView, session, type Certificate } from 'electron'
-import type { BrowserCommand, BrowserTab, UiEvent } from '../shared/types.js'
+import type { BrowserAuthPrompt, BrowserCommand, BrowserTab, UiEvent } from '../shared/types.js'
+import { createAuthQueue, type AuthChallenge } from './browser-auth.js'
 
 const CHROME_HEIGHT = 72
 const PARTITION = 'persist:webproxy'
@@ -11,6 +12,7 @@ type BrowserHost = {
   getCaPem: () => string
   getProxyEndpoint: () => string | null
   loadChrome: (window: BrowserWindow) => void
+  loadAuth: (window: BrowserWindow) => void
   broadcast: (event: UiEvent) => void
 }
 
@@ -27,6 +29,10 @@ export function createBrowser(host: BrowserHost) {
   let activeId = 0
   let nextId = 1
   let verified = false
+  let authDialog: BrowserWindow | null = null
+  let authClosing = false
+  let browserClosing = false
+  const authQueue = createAuthQueue()
 
   function publish(): void {
     const payload: BrowserTab[] = tabs.map((tab) => ({
@@ -92,6 +98,96 @@ export function createBrowser(host: BrowserHost) {
     contents.on('did-navigate', refresh)
     contents.on('did-navigate-in-page', refresh)
     contents.on('page-favicon-updated', refresh)
+    // Electron は認証ダイアログを出さず、要求をそのままキャンセルする。
+    contents.on('login', (event, details, authInfo, callback) => {
+      event.preventDefault()
+      let settled = false
+      const finish = (username: string | null, password: string | null) => {
+        if (settled) return
+        settled = true
+        try {
+          if (username === null) callback()
+          else callback(username, password ?? '')
+        } catch {
+          // ページがすでに閉じている。
+        }
+      }
+      const challenge: AuthChallenge = {
+        url: details.url,
+        host: authInfo.host,
+        port: authInfo.port,
+        realm: authInfo.realm,
+        scheme: authInfo.scheme,
+        isProxy: authInfo.isProxy,
+      }
+      const visible = authQueue.push(challenge, (reply) => finish(reply.username, reply.password))
+      if (visible) showAuthDialog()
+    })
+  }
+
+  function publishAuth(): void {
+    const prompt = authQueue.current()
+    if (!prompt || !authDialog || authDialog.isDestroyed()) return
+    authDialog.webContents.send('ui-event', { type: 'browser-auth', prompt } satisfies UiEvent)
+  }
+
+  function showAuthDialog(): void {
+    if (!authQueue.current()) return
+    if (!authDialog || authDialog.isDestroyed()) {
+      authDialog = new BrowserWindow({
+        parent: window ?? undefined,
+        modal: window !== null,
+        width: 420,
+        height: 340,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        autoHideMenuBar: true,
+        title: 'サインイン',
+        backgroundColor: '#161616',
+        webPreferences: {
+          preload: host.preloadPath,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      })
+      authDialog.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      authDialog.on('closed', () => {
+        authDialog = null
+        if (authClosing || browserClosing) {
+          authClosing = false
+          return
+        }
+        const current = authQueue.current()
+        if (!current) return
+        const settled = authQueue.settle(current.id, { username: null, password: null })
+        if (settled.ok && settled.next) showAuthDialog()
+      })
+      host.loadAuth(authDialog)
+      authDialog.webContents.once('did-finish-load', () => {
+        authDialog?.webContents.on('will-navigate', (event) => event.preventDefault())
+        publishAuth()
+      })
+      return
+    }
+    if (authDialog.webContents.isLoading()) authDialog.webContents.once('did-finish-load', publishAuth)
+    else publishAuth()
+    authDialog.show()
+  }
+
+  function closeAuthDialog(): void {
+    if (!authDialog || authDialog.isDestroyed()) return
+    authClosing = true
+    authDialog.close()
+  }
+
+  function answerAuth(senderId: number, promptId: number, username: string | null, password: string | null): void {
+    if (!authDialog || authDialog.isDestroyed() || authDialog.webContents.id !== senderId) return
+    const settled = authQueue.settle(promptId, { username, password })
+    if (!settled.ok) return
+    if (settled.next) publishAuth()
+    else closeAuthDialog()
   }
 
   async function createTab(rawUrl?: string): Promise<void> {
@@ -141,7 +237,13 @@ export function createBrowser(host: BrowserHost) {
       },
     })
     window.on('resize', layout)
+    window.on('close', () => {
+      browserClosing = true
+      authQueue.cancelAll()
+      closeAuthDialog()
+    })
     window.on('closed', () => {
+      browserClosing = false
       tabs = []
       window = null
       publish()
@@ -197,6 +299,10 @@ export function createBrowser(host: BrowserHost) {
     open,
     applyProxy: ensureSession,
     command,
+    currentAuth(): BrowserAuthPrompt | null {
+      return authQueue.current()
+    },
+    answerAuth,
     tabs(): BrowserTab[] {
       return tabs.map((tab) => ({
         id: tab.id,
