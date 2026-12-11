@@ -172,6 +172,30 @@ export function ProxyView(props: {
     else props.onSendToIntruder(detail)
   }
 
+  async function copyPart(id: number, part: 'request' | 'response' | 'both') {
+    const label = part === 'request' ? 'リクエスト' : part === 'response' ? 'レスポンス' : 'リクエストとレスポンス'
+    try {
+      const detail = openDetail?.id === id ? openDetail : await props.loadDetail(id)
+      const request = detail?.requestText ?? ''
+      const response = detail?.responseText ?? ''
+      // 両方のときは、どこまでがリクエストか分かるよう見出しで区切る。応答がまだなければ、あるほうだけ。
+      const text =
+        part === 'request'
+          ? request
+          : part === 'response'
+            ? response
+            : [request && `----- Request -----\n${request}`, response && `----- Response -----\n${response}`].filter(Boolean).join('\n\n')
+      if (!text) {
+        setSaveNote(`コピーできる${label}がありません`)
+        return
+      }
+      await copyText(text)
+      setSaveNote(part === 'both' && (!request || !response) ? `${request ? 'リクエスト' : 'レスポンス'}だけをコピーしました(もう一方はありません)` : `${label}をコピーしました`)
+    } catch {
+      setSaveNote(`${label}をコピーできませんでした`)
+    }
+  }
+
   function openMenu(event: ReactMouseEvent) {
     event.preventDefault()
     const row = (event.target as HTMLElement).closest('tr[data-id]')
@@ -315,6 +339,12 @@ export function ProxyView(props: {
               setMenu(null)
               void copyText(url).catch(() => setSaveNote('URL をコピーできませんでした'))
             }}
+            onCopyPart={(part) => {
+              if (!menu.item) return
+              const id = menu.item.id
+              setMenu(null)
+              void copyPart(id, part)
+            }}
             onSaveLog={() => void saveLog()}
             saving={saving}
             onClearHistory={() => {
@@ -417,6 +447,7 @@ function HistoryMenu(props: {
   onSendToRepeater: () => void
   onSendToIntruder: () => void
   onCopyUrl: () => void
+  onCopyPart: (part: 'request' | 'response' | 'both') => void
   onSaveLog: () => void
   saving: boolean
   onClearHistory: () => void
@@ -462,6 +493,15 @@ function HistoryMenu(props: {
       </button>
       <button type="button" role="menuitem" disabled={!props.menu.item?.url} onClick={props.onCopyUrl}>
         Copy URL
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item} onClick={() => props.onCopyPart('request')}>
+        Copy request
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item} onClick={() => props.onCopyPart('response')}>
+        Copy response
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item} onClick={() => props.onCopyPart('both')}>
+        Copy request & response
       </button>
       <button type="button" role="menuitem" disabled={!props.canClear || props.saving} onClick={props.onSaveLog}>
         Save log
