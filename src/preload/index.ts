@@ -15,6 +15,7 @@ const api = {
   applySettings: (settings: ProxySettings & { toolsOnly?: boolean }): Promise<AppState> => ipcRenderer.invoke('settings:apply', settings),
   setIntercept: (settings: InterceptSettings): Promise<AppState> => ipcRenderer.invoke('intercept:set', settings),
   setPassiveScan: (enabled: boolean): Promise<AppState> => ipcRenderer.invoke('passive-scan:set', enabled),
+  setHistorySplit: (enabled: boolean): Promise<AppState> => ipcRenderer.invoke('history-split:set', enabled),
   passiveFindings: (): Promise<PassiveFinding[]> => ipcRenderer.invoke('passive-scan:list'),
   decide: (input: { id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text: string }): Promise<void> =>
     ipcRenderer.invoke('intercept:decide', input),

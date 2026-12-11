@@ -121,6 +121,7 @@ export type AppState = {
   scope: ScopeSettings
   rules: MatchReplaceRule[]
   passiveScan: boolean
+  historySplit: boolean
   error: string | null
 }
 

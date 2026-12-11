@@ -76,6 +76,7 @@ function state(): AppState {
     scope: saved.scope,
     rules: saved.rules,
     passiveScan: saved.passiveScan,
+    historySplit: saved.historySplit,
     error,
   }
 }
@@ -412,6 +413,7 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
         interceptRequests: next.interceptRequests,
         interceptResponses: next.interceptResponses,
         passiveScan: next.passiveScan,
+        historySplit: next.historySplit,
       }
   if (!toolsOnly) intercept = { requests: next.interceptRequests, responses: next.interceptResponses }
   if (settingsPath) writeSettings(settingsPath, saved)
@@ -434,6 +436,14 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
   } finally {
     if (timer) clearTimeout(timer)
   }
+  return state()
+})
+ipcMain.handle('history-split:set', (_event, enabled: unknown) => {
+  if (typeof enabled !== 'boolean') throw new Error('履歴の同時表示の指定が正しくありません')
+  if (enabled === saved.historySplit) return state()
+  saved = { ...saved, historySplit: enabled }
+  if (settingsPath) writeSettings(settingsPath, saved)
+  publishState()
   return state()
 })
 ipcMain.handle('passive-scan:set', (_event, enabled: unknown) => {

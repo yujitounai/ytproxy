@@ -11,6 +11,7 @@ export function SettingsView(props: {
   onApply: (settings: ProxySettings, options?: { toolsOnly?: boolean }) => Promise<void>
   onIntercept: (settings: InterceptSettings) => void
   onPassiveScan: (enabled: boolean) => void
+  onHistorySplit: (enabled: boolean) => void
 }) {
   const [host, setHost] = useState(props.state.host)
   const [port, setPort] = useState(String(props.state.preferredPort))
@@ -33,6 +34,7 @@ export function SettingsView(props: {
     interceptRequests: props.state.interceptRequests,
     interceptResponses: props.state.interceptResponses,
     passiveScan: props.state.passiveScan,
+    historySplit: props.state.historySplit,
     scope: { enabled: scopeEnabled, rules: scopeRules },
     rules: rules.filter((rule) => rule.match.trim() !== ''),
   })
@@ -64,6 +66,7 @@ export function SettingsView(props: {
             interceptRequests: live.state.interceptRequests,
             interceptResponses: live.state.interceptResponses,
             passiveScan: live.state.passiveScan,
+            historySplit: live.state.historySplit,
             scope: scopeToStore(scope.scope),
             rules: parsedRules.rules,
           },
@@ -89,6 +92,7 @@ export function SettingsView(props: {
         interceptRequests: props.state.interceptRequests,
         interceptResponses: props.state.interceptResponses,
         passiveScan: props.state.passiveScan,
+        historySplit: props.state.historySplit,
         scope: scopeToStore({ enabled: scopeEnabled, rules: scopeRules }),
         rules: rules.filter((rule) => rule.match.trim() !== ''),
       })
@@ -171,6 +175,12 @@ export function SettingsView(props: {
       <p className="note">
         オフのときは新しい通信を見ません。オンにすると、すでに履歴にある通信も見ます。結果は Passive scan に出ます。新しいリクエストは出しません。
       </p>
+      <h2>履歴</h2>
+      <label className="check">
+        <input type="checkbox" checked={props.state.historySplit} onChange={(event) => props.onHistorySplit(event.target.checked)} />
+        リクエストとレスポンスを同時に表示
+      </label>
+      <p className="note">オフのときはどちらか一方を選びます。オンにすると、履歴の右側で上下に並べます。</p>
       <h2>Intercept</h2>
       <label className="check">
         <input
@@ -189,7 +199,7 @@ export function SettingsView(props: {
         Intercept responses
       </label>
       <p className="note">
-        Intercept はすぐに切り替わり、次回の起動にも残ります。Scope と Match & Replace も入力すると保存されます。待受アドレス、ポート、証明書の検証は Apply で反映します。Restore defaults は 127.0.0.1:8080、証明書の検証あり、Intercept オフ、Scope と置換なしに戻します。
+        Intercept はすぐに切り替わり、次回の起動にも残ります。履歴の同時表示、Scope、Match & Replace も入力すると保存されます。待受アドレス、ポート、証明書の検証は Apply で反映します。Restore defaults は 127.0.0.1:8080、証明書の検証あり、Intercept オフ、履歴は一方だけ、Scope と置換なしに戻します。
       </p>
       <h2>Scope</h2>
       <label className="check">

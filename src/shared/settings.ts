@@ -10,6 +10,7 @@ export type ProxySettings = {
   scope: ScopeSettings
   rules: MatchReplaceRule[]
   passiveScan: boolean
+  historySplit: boolean
 }
 
 export const DEFAULT_SETTINGS: ProxySettings = {
@@ -21,6 +22,7 @@ export const DEFAULT_SETTINGS: ProxySettings = {
   scope: EMPTY_SCOPE,
   rules: [],
   passiveScan: false,
+  historySplit: false,
 }
 
 export function normalizeSettings(input: unknown): { ok: true; settings: ProxySettings } | { ok: false; error: string } {
@@ -42,9 +44,11 @@ export function normalizeSettings(input: unknown): { ok: true; settings: ProxySe
   if (!rules.ok) return rules
   const passiveScan = source.passiveScan === undefined ? false : normalizeFlag(source.passiveScan, 'パッシブスキャン')
   if (typeof passiveScan !== 'boolean') return passiveScan
+  const historySplit = source.historySplit === undefined ? false : normalizeFlag(source.historySplit, '履歴の同時表示')
+  if (typeof historySplit !== 'boolean') return historySplit
   return {
     ok: true,
-    settings: { host, port, verifyUpstream, interceptRequests, interceptResponses, scope: scope.scope, rules: rules.rules, passiveScan },
+    settings: { host, port, verifyUpstream, interceptRequests, interceptResponses, scope: scope.scope, rules: rules.rules, passiveScan, historySplit },
   }
 }
 

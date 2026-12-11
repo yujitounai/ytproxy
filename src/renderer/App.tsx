@@ -31,6 +31,7 @@ function Workbench() {
     scope: EMPTY_SCOPE,
     rules: [],
     passiveScan: false,
+    historySplit: false,
     error: null,
   })
   // 保存済みの設定を読み込むまでは設定画面を作らない(初期値のまま保存し直して上書きするのを防ぐ)。
@@ -205,6 +206,7 @@ function Workbench() {
           onClearHistory={clearHistory}
           loadDetail={loadDetail}
           scope={state.scope ?? EMPTY_SCOPE}
+          split={state.historySplit}
           search={searchHistory}
         />
       ) : pane === 'repeater' ? (
@@ -232,6 +234,9 @@ function Workbench() {
             onPassiveScan={(enabled) => {
               void window.webproxy?.setPassiveScan(enabled)?.then((next) => setState(withTools(next)))
             }}
+            onHistorySplit={(enabled) => {
+              void window.webproxy?.setHistorySplit(enabled)?.then((next) => setState(withTools(next)))
+            }}
           />
         </div>
       ) : null}
@@ -255,7 +260,13 @@ function Workbench() {
 }
 
 function withTools(state: AppState): AppState {
-  return { ...state, scope: state.scope ?? EMPTY_SCOPE, rules: state.rules ?? [], passiveScan: state.passiveScan ?? false }
+  return {
+    ...state,
+    scope: state.scope ?? EMPTY_SCOPE,
+    rules: state.rules ?? [],
+    passiveScan: state.passiveScan ?? false,
+    historySplit: state.historySplit ?? false,
+  }
 }
 
 function formatEndpoint(host: string, port: number): string {

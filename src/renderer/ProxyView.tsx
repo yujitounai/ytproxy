@@ -21,6 +21,7 @@ export function ProxyView(props: {
   onSendToIntruder: (detail: ExchangeDetail) => void
   onClearHistory: () => void
   scope: ScopeSettings
+  split: boolean
   search: (text: string) => Promise<HistoryHit[]>
 }) {
   const [filter, setFilter] = useState<HistoryFilter>(EMPTY_FILTER)
@@ -335,14 +336,16 @@ export function ProxyView(props: {
         ) : displayed ? (
           <>
             <div className="panel-head">
-              <div className="segmented">
-                <button className={side === 'request' ? 'active' : ''} type="button" onClick={() => setSide('request')}>
-                  Request
-                </button>
-                <button className={side === 'response' ? 'active' : ''} type="button" onClick={() => setSide('response')}>
-                  Response
-                </button>
-              </div>
+              {props.split ? null : (
+                <div className="segmented">
+                  <button className={side === 'request' ? 'active' : ''} type="button" onClick={() => setSide('request')}>
+                    Request
+                  </button>
+                  <button className={side === 'response' ? 'active' : ''} type="button" onClick={() => setSide('response')}>
+                    Response
+                  </button>
+                </div>
+              )}
               <button type="button" onClick={() => void sendRow(displayed.id, 'repeater')}>
                 Send to Repeater
               </button>
@@ -377,11 +380,24 @@ export function ProxyView(props: {
               </p>
             ) : null}
             {openDetail && openDetail.id === displayed.id ? (
-              <MessagePane
-                text={side === 'request' ? openDetail.requestText : openDetail.responseText}
-                readOnly={false}
-                resetKey={`${openDetail.id}:${side}:${detailStamp}`}
-              />
+              props.split ? (
+                <div className="message-pair">
+                  <section className="message-half">
+                    <h3>Request</h3>
+                    <MessagePane text={openDetail.requestText} readOnly={false} resetKey={`${openDetail.id}:request:${detailStamp}`} />
+                  </section>
+                  <section className="message-half">
+                    <h3>Response</h3>
+                    <MessagePane text={openDetail.responseText} readOnly={false} resetKey={`${openDetail.id}:response:${detailStamp}`} />
+                  </section>
+                </div>
+              ) : (
+                <MessagePane
+                  text={side === 'request' ? openDetail.requestText : openDetail.responseText}
+                  readOnly={false}
+                  resetKey={`${openDetail.id}:${side}:${detailStamp}`}
+                />
+              )
             ) : (
               <p className="empty-pane">読み込み中</p>
             )}
