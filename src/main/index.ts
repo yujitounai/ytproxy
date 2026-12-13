@@ -34,7 +34,8 @@ let session: SessionLog | null = null
 let settingsPath = ''
 let saved: ProxySettings = { ...DEFAULT_SETTINGS }
 let liveHost = saved.host
-let pendingSettings: ProxySettings | null = null
+let starting = true
+let pendingSettings: Pick<ProxySettings, 'host' | 'port' | 'verifyUpstream'> | null = null
 let rebindWaiter: { resolve: () => void; reject: (error: Error) => void } | null = null
 const intercepts: InterceptItem[] = []
 const repeaters = new Map<number, (result: RepeatResult) => void>()
@@ -92,6 +93,7 @@ function publishState(): void {
 }
 
 function finishListen(message: Extract<ChildMessage, { type: 'ready' }>): void {
+  starting = false
   liveHost = message.host
   port = message.port
   if (message.restored) {
@@ -99,13 +101,18 @@ function finishListen(message: Extract<ChildMessage, { type: 'ready' }>): void {
     pendingSettings = null
     rebindWaiter?.reject(new Error(error))
   } else {
-    if (pendingSettings) {
-      saved = pendingSettings
-      if (settingsPath) writeSettings(settingsPath, saved)
-      pendingSettings = null
-    }
     error = null
-    rebindWaiter?.resolve()
+    if (pendingSettings) {
+      saved = { ...saved, ...pendingSettings }
+      pendingSettings = null
+      try {
+        if (settingsPath) writeSettings(settingsPath, saved)
+      } catch {
+        error = '待受は変更しましたが、設定を保存できませんでした'
+        rebindWaiter?.reject(new Error(error))
+      }
+    }
+    if (!error) rebindWaiter?.resolve()
   }
   rebindWaiter = null
   intercept = { requests: saved.interceptRequests, responses: saved.interceptResponses }
@@ -142,13 +149,9 @@ async function boot(): Promise<void> {
   })
   child.on('message', (message: ChildMessage) => onChild(message))
   child.on('exit', (code) => {
-    for (const resolve of repeaters.values()) {
-      resolve({ ok: false, protocol: '', status: null, responseText: '', error: 'プロキシが終了しました', durationMs: 0 })
-    }
-    repeaters.clear()
-    if (error) return
-    error = `プロキシが終了しました (${code})`
-    publishState()
+    child = null
+    // fatal ですでに理由を出しているときは、終了コードで上書きしない。
+    proxyUnavailable(port === null && error ? error : `プロキシが終了しました (${code})`)
   })
   child.postMessage({
     type: 'start',
@@ -169,17 +172,31 @@ function rememberForwarded(key: string): void {
   }
 }
 
+function proxyUnavailable(message: string): void {
+  starting = false
+  port = null
+  error = message
+  pendingSettings = null
+  rebindWaiter?.reject(new Error(message))
+  rebindWaiter = null
+  for (const resolve of repeaters.values()) {
+    resolve({ ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: 0 })
+  }
+  repeaters.clear()
+  for (const resolve of releaseWaiters.values()) resolve([])
+  releaseWaiters.clear()
+  intercepts.length = 0
+  broadcast({ type: 'intercept-sync', items: [] })
+  publishState()
+}
+
 function onChild(message: ChildMessage): void {
   if (message.type === 'ready') {
     finishListen(message)
     return
   }
   if (message.type === 'fatal') {
-    error = message.message
-    pendingSettings = null
-    rebindWaiter?.reject(new Error(message.message))
-    rebindWaiter = null
-    publishState()
+    proxyUnavailable(message.message)
     return
   }
   if (message.type === 'repeat-result') {
@@ -321,8 +338,7 @@ app.whenReady().then(() => {
   liveHost = saved.host
   intercept = { requests: saved.interceptRequests, responses: saved.interceptResponses }
   void boot().catch((cause: unknown) => {
-    error = cause instanceof Error ? cause.message : '起動に失敗しました'
-    publishState()
+    proxyUnavailable(cause instanceof Error ? cause.message : '起動に失敗しました')
   })
   createMainWindow()
   app.on('activate', () => {
@@ -403,6 +419,7 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
     const choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
     if (choice.response !== 1) throw new Error('外部公開をキャンセルしました')
   }
+  if (!toolsOnly && (rebindWaiter || (starting && listenChanged))) throw new Error('待受の準備中です')
   const passiveChanged = !toolsOnly && next.passiveScan !== saved.passiveScan
   saved = toolsOnly
     ? { ...saved, scope: next.scope, rules: next.rules }
@@ -422,7 +439,7 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
   if (passiveChanged) passive.setEnabled(saved.passiveScan)
   if (toolsOnly || !listenChanged) return state()
   if (!child) throw new Error('プロキシが起動していません')
-  pendingSettings = next
+  pendingSettings = { host: next.host, port: next.port, verifyUpstream: next.verifyUpstream }
   const done = new Promise<void>((resolve, reject) => {
     rebindWaiter = { resolve, reject }
   })
@@ -464,6 +481,7 @@ ipcMain.handle(
   'intercept:release',
   (_event, overrides: Array<{ id: number; direction: 'request' | 'response'; text?: string }> | undefined) => {
     rememberIntercept({ requests: false, responses: false })
+    if (!child || port === null || rebindWaiter) return state()
     const token = releaseToken++
     const pending = new Promise<string[]>((resolve) => releaseWaiters.set(token, resolve))
     const safeOverrides = Array.isArray(overrides)
@@ -476,12 +494,7 @@ ipcMain.handle(
             (item.text === undefined || typeof item.text === 'string'),
         )
       : []
-    child?.postMessage({ type: 'release', token, overrides: safeOverrides })
-    if (!child) {
-      releaseWaiters.delete(token)
-      publishState()
-      return state()
-    }
+    child.postMessage({ type: 'release', token, overrides: safeOverrides })
     return pending.then(() => {
       publishState()
       return state()
@@ -506,7 +519,7 @@ ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; sou
     return failure('リクエストの形式が正しくありません')
   }
   if (input.source === 'intruder' && !urlInScope(input.url, saved.scope)) return failure('Scope の外なので送りません')
-  if (!child) return failure('プロキシが起動していません')
+  if (!child || port === null || rebindWaiter) return failure('プロキシが待受中ではありません')
   const token = repeatToken++
   return new Promise<RepeatResult>((resolve) => {
     repeaters.set(token, resolve)

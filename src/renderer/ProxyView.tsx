@@ -166,8 +166,11 @@ export function ProxyView(props: {
   }, [socketMessages])
 
   async function sendRow(id: number, target: 'repeater' | 'intruder') {
-    const detail = openDetail?.id === id ? openDetail : await props.loadDetail(id)
-    if (!detail) return
+    const detail = await props.loadDetail(id)
+    if (!detail?.requestText.trim()) {
+      setSaveNote('送信できるリクエストがありません')
+      return
+    }
     if (target === 'repeater') props.onSendToRepeater(detail)
     else props.onSendToIntruder(detail)
   }
@@ -175,7 +178,7 @@ export function ProxyView(props: {
   async function copyPart(id: number, part: 'request' | 'response' | 'both') {
     const label = part === 'request' ? 'リクエスト' : part === 'response' ? 'レスポンス' : 'リクエストとレスポンス'
     try {
-      const detail = openDetail?.id === id ? openDetail : await props.loadDetail(id)
+      const detail = await props.loadDetail(id)
       const request = detail?.requestText ?? ''
       const response = detail?.responseText ?? ''
       // 両方のときは、どこまでがリクエストか分かるよう見出しで区切る。応答がまだなければ、あるほうだけ。

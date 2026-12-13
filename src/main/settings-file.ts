@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { DEFAULT_SETTINGS, normalizeSettings, type ProxySettings } from '../shared/settings.js'
 
 export function readSettings(filePath: string): ProxySettings {
@@ -12,5 +13,11 @@ export function readSettings(filePath: string): ProxySettings {
 }
 
 export function writeSettings(filePath: string, settings: ProxySettings): void {
-  writeFileSync(filePath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8')
+  const temporary = `${filePath}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temporary, `${JSON.stringify(settings, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
+    renameSync(temporary, filePath)
+  } finally {
+    rmSync(temporary, { force: true })
+  }
 }

@@ -87,7 +87,7 @@ export function openSessionLog(filePath: string): SessionLog {
   const getStmt = db.prepare(`SELECT ${columns} FROM exchanges WHERE id = ?`)
   const insertMessage = db.prepare(`
     INSERT INTO websocket_messages (exchange_id, direction, kind, text, length, truncated)
-    VALUES (?, ?, ?, ?, ?, ?)
+    SELECT id, ?, ?, ?, ?, ? FROM exchanges WHERE id = ?
   `)
   const listMessages = db.prepare(`
     SELECT id, direction, kind, text, length, truncated
@@ -121,7 +121,8 @@ export function openSessionLog(filePath: string): SessionLog {
     addWebSocket(exchangeId, message) {
       const clean = cleanFrame(message)
       if (!clean) return null
-      const result = insertMessage.run(exchangeId, clean.direction, clean.kind, clean.text, clean.length, clean.truncated ? 1 : 0)
+      const result = insertMessage.run(clean.direction, clean.kind, clean.text, clean.length, clean.truncated ? 1 : 0, exchangeId)
+      if (!result.changes) return null
       return { id: Number(result.lastInsertRowid), ...clean }
     },
     webSocketMessages(exchangeId) {

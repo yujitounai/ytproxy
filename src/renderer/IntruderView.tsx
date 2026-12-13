@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import {
   attackPlanFromSets,
   autoMarkPositions,
@@ -61,6 +61,12 @@ export function IntruderView(props: {
   const fileIndexRef = useRef(0)
   const stopRef = useRef(false)
   const runRef = useRef(0)
+  // 別の履歴で画面が置き換わったら、旧画面からの追加送信を止める。
+  useLayoutEffect(() => () => {
+    stopRef.current = true
+    runRef.current += 1
+  }, [])
+
   const positions = positionCount(props.requestText)
   const setsNeeded = attack === 'sniper' || attack === 'battering-ram' ? 1 : Math.max(positions, 1)
   const usedSets = useMemo(() => Array.from({ length: setsNeeded }, (_, index) => sets[index] ?? emptyPayloadSet()), [sets, setsNeeded])

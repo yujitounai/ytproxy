@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -64,4 +64,13 @@ describe('proxy settings', () => {
     expect(normalizeSettings({ host: '127.0.0.1', port: 8080, ...flags, passiveScan: 'yes' }).ok).toBe(false)
     expect(normalizeSettings({ host: '127.0.0.1', port: 8080, ...flags, historySplit: 'yes' }).ok).toBe(false)
   })
+})
+
+it('removes the temporary settings file if replacement fails', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'webproxy-settings-'))
+  dirs.push(dir)
+  const target = join(dir, 'settings.json')
+  mkdirSync(target)
+  expect(() => writeSettings(target, DEFAULT_SETTINGS)).toThrow()
+  expect(readdirSync(dir)).toEqual(['settings.json'])
 })

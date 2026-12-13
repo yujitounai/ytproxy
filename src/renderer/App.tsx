@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { mergeSummaries } from '../features/sitemap/group'
 import { EMPTY_SCOPE } from '@shared/scope'
 import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings, RepeatResult } from '@shared/types'
 import { BrowserAuth } from './BrowserAuth'
@@ -46,15 +47,20 @@ function Workbench() {
   const [intruderEpoch, setIntruderEpoch] = useState(0)
   const [repeatResult, setRepeatResult] = useState<RepeatResult | null>(null)
   const [repeatPending, setRepeatPending] = useState(false)
+  const repeatVersion = useRef(0)
   const [removed] = useState(() => new Set<string>())
   const draftRef = useRef<{ key: string; text: string } | null>(null)
 
   useEffect(() => {
     const api = window.webproxy
     if (!api) return
+    let historyValid = true
     const unsub = api.onEvent((event) => {
       if (event.type === 'state') setState(withTools(event.state))
-      if (event.type === 'history-clear') setHistory([])
+      if (event.type === 'history-clear') {
+        historyValid = false
+        setHistory([])
+      }
       if (event.type === 'exchange') {
         setHistory((current) => mergeHistory(current, [event.summary]))
       }
@@ -72,20 +78,30 @@ function Workbench() {
       setState(withTools(next))
       setLoaded(true)
     })
-    void api.getHistory().then((items) => setHistory((current) => mergeHistory(current, items)))
+    void api.getHistory().then((items) => {
+      if (historyValid) setHistory((current) => mergeSummaries(items, current).sort((a, b) => b.id - a.id))
+    })
     void api.getIntercepts().then((items) => setIntercepts(items.filter((item) => !removed.has(holdKey(item)))))
-    return unsub
+    return () => {
+      historyValid = false
+      unsub()
+    }
   }, [removed])
 
-  async function decide(item: InterceptItem, action: 'forward' | 'drop', text: string) {
+  function rememberRemoved(item: InterceptItem) {
     removed.add(holdKey(item))
+    if (removed.size > 4096) removed.delete(removed.values().next().value!)
+  }
+
+  async function decide(item: InterceptItem, action: 'forward' | 'drop', text: string) {
+    rememberRemoved(item)
     setIntercepts((current) => current.filter((entry) => holdKey(entry) !== holdKey(item)))
     await window.webproxy?.decide({ id: item.id, direction: item.direction, action, text })
   }
 
   async function forwardAll() {
     const snapshot = intercepts.slice()
-    for (const item of snapshot) removed.add(holdKey(item))
+    for (const item of snapshot) rememberRemoved(item)
     setIntercepts([])
     const next = await window.webproxy?.release(
       snapshot.map((item) => {
@@ -97,13 +113,21 @@ function Workbench() {
     if (next) setState(withTools(next))
   }
 
+  function invalidateRepeat() {
+    repeatVersion.current += 1
+    setRepeatResult(null)
+    setRepeatPending(false)
+  }
+
   async function send() {
+    const version = ++repeatVersion.current
+    setRepeatResult(null)
     setRepeatPending(true)
     try {
       const result = await window.webproxy?.repeat({ url: repeatUrl, requestText: repeatRequest })
-      if (result) setRepeatResult(result)
+      if (version === repeatVersion.current && result) setRepeatResult(result)
     } finally {
-      setRepeatPending(false)
+      if (version === repeatVersion.current) setRepeatPending(false)
     }
   }
 
@@ -124,14 +148,14 @@ function Workbench() {
 
   function sendToRepeater(detail: ExchangeDetail) {
     setRepeatUrl(detail.url)
-    if (detail.requestText) setRepeatRequest(detail.requestText)
-    setRepeatResult(null)
+    setRepeatRequest(detail.requestText)
+    invalidateRepeat()
     setPane('repeater')
   }
 
   function sendToIntruder(detail: { url: string; requestText: string }) {
     setIntruderUrl(detail.url)
-    if (detail.requestText) setIntruderRequest(detail.requestText)
+    setIntruderRequest(detail.requestText)
     setIntruderEpoch((current) => current + 1)
     setPane('intruder')
   }
@@ -215,8 +239,8 @@ function Workbench() {
           requestText={repeatRequest}
           pending={repeatPending}
           result={repeatResult}
-          onChangeUrl={setRepeatUrl}
-          onChangeRequest={setRepeatRequest}
+          onChangeUrl={(url) => { invalidateRepeat(); setRepeatUrl(url) }}
+          onChangeRequest={(text) => { invalidateRepeat(); setRepeatRequest(text) }}
           onSend={() => void send()}
           onSendToIntruder={() => sendToIntruder({ url: repeatUrl, requestText: repeatRequest })}
         />

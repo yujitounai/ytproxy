@@ -43,7 +43,7 @@ export function TargetView() {
     })
     const ticket = epoch
     void api.getHistory().then((items) => {
-      if (ticket === epoch) setHistory((current) => mergeSummaries(current, items))
+      if (ticket === epoch) setHistory((current) => mergeSummaries(items, current))
     })
     return unsub
   }, [])

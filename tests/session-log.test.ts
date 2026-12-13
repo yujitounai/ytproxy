@@ -95,6 +95,7 @@ describe('session log', () => {
     expect(session.webSocketMessages(3).map((entry) => entry.text)).toEqual(['hello', 'echo:hello'])
     expect(first?.id).toBeLessThan(second?.id ?? 0)
     session.clear()
+    expect(session.addWebSocket(3, { direction: 'server', kind: 'text', text: 'late', length: 4, truncated: false })).toBeNull()
     expect(session.webSocketMessages(3)).toEqual([])
     expect(session.summaries()).toEqual([])
     session.close()
