@@ -16,13 +16,20 @@ describe('findTextMatches', () => {
     expect(findTextMatches('missing', 'z')).toEqual({ matches: [], capped: false })
   })
 
-  it('stops after the limit and reports that more matches exist', () => {
+  it('stops after the limit only when another match exists', () => {
     expect(findTextMatches('aaaa', 'a', 2)).toEqual({
       matches: [
         { start: 0, end: 1 },
         { start: 1, end: 2 },
       ],
       capped: true,
+    })
+    expect(findTextMatches('aa', 'a', 2)).toEqual({
+      matches: [
+        { start: 0, end: 1 },
+        { start: 1, end: 2 },
+      ],
+      capped: false,
     })
   })
 })

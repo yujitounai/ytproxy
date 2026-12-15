@@ -9,9 +9,9 @@ export function findTextMatches(text: string, query: string, limit = FIND_MATCH_
   const matches: TextMatch[] = []
   for (const found of text.matchAll(pattern)) {
     if (!found[0]) break
+    if (matches.length === limit) return { matches, capped: true }
     const start = found.index ?? 0
     matches.push({ start, end: start + found[0].length })
-    if (matches.length >= limit) return { matches, capped: true }
   }
   return { matches, capped: false }
 }

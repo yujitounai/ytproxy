@@ -18,6 +18,7 @@ export function MessagePane(props: {
   const [mode, setMode] = useState<Mode>('raw')
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
+  const [jump, setJump] = useState(0)
   const viewRef = useRef<HTMLPreElement>(null)
   const backRef = useRef<HTMLPreElement>(null)
   const areaRef = useRef<HTMLTextAreaElement>(null)
@@ -40,17 +41,22 @@ export function MessagePane(props: {
     const rootRect = root.getBoundingClientRect()
     root.scrollTop += markRect.top - rootRect.top - root.clientHeight / 3
     if (editing && areaRef.current) areaRef.current.scrollTop = root.scrollTop
-    // 編集中の文字入力ではスクロールしない。応答の差し替えと前/次の移動だけ合わせる。
-  }, [searching, safeActive, editing, mode, props.resetKey, editing ? '' : shown])
+    // 編集中の文字入力ではスクロールしない。検索語の変更、前/次、応答の差し替えで合わせる。
+  }, [searching, safeActive, jump, editing, mode, props.resetKey, editing ? '' : shown])
 
   function setArea(node: HTMLTextAreaElement | null) {
     areaRef.current = node
     if (props.textareaRef) props.textareaRef.current = node
   }
 
+  function reveal() {
+    setJump((current) => current + 1)
+  }
+
   function step(delta: number) {
     if (found.matches.length === 0) return
     setActive((current) => (Math.min(current, found.matches.length - 1) + delta + found.matches.length) % found.matches.length)
+    reveal()
   }
 
   const body = searching ? <HighlightedText text={shown} active={safeActive} matches={found.matches} /> : mode === 'raw' && props.mark ? highlight(shown, props.mark) : shown || ' '
@@ -66,6 +72,7 @@ export function MessagePane(props: {
               onClick={() => {
                 setMode(item)
                 setActive(0)
+                reveal()
               }}
               type="button"
             >
@@ -80,6 +87,7 @@ export function MessagePane(props: {
               onChange={(event) => {
                 setQuery(event.target.value)
                 setActive(0)
+                reveal()
               }}
               onKeyDown={(event) => {
                 if (event.key !== 'Enter') return
@@ -103,10 +111,10 @@ export function MessagePane(props: {
       </div>
       {props.readOnly ? <p className="note">バイナリまたは途中で切れた本文です。Forward は受信したバイト列をそのまま送ります。</p> : null}
       {mode !== 'raw' ? <p className="note">表示用のテキストです。転送に使うのは Raw の内容です。</p> : null}
-      {editing && searching ? (
-        <div className="find-editor">
+      {editing ? (
+        <div className={searching ? 'find-editor searching' : 'find-editor'}>
           <pre ref={backRef} className="find-back" aria-hidden="true">
-            {body}
+            {searching ? body : null}
           </pre>
           <textarea
             ref={setArea}
@@ -116,6 +124,7 @@ export function MessagePane(props: {
             value={props.text}
             disabled={props.disabled}
             onScroll={(event) => {
+              if (!searching) return
               const back = backRef.current
               if (!back) return
               back.scrollTop = event.currentTarget.scrollTop
@@ -124,16 +133,6 @@ export function MessagePane(props: {
             onChange={(event) => props.onChange?.(event.target.value)}
           />
         </div>
-      ) : editing ? (
-        <textarea
-          ref={setArea}
-          spellCheck={false}
-          autoCorrect="off"
-          autoCapitalize="off"
-          value={props.text}
-          disabled={props.disabled}
-          onChange={(event) => props.onChange?.(event.target.value)}
-        />
       ) : (
         <pre ref={viewRef}>{body}</pre>
       )}
