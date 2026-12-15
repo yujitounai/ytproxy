@@ -1,6 +1,6 @@
 # ytProxy
 
-0.3.0 です。手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。
+0.4.0 です。手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。
 
 待受の初期値は `127.0.0.1:8080` です。Settings から IP アドレスとポートを変えられます。指定したポートが使用中なら、続く 10 ポートまで順に試します。実際の待受はウィンドウ上部に出ます。ループバック以外のアドレスを選ぶと、Mac の外から届くことを確認してから待受を変えます。上流の証明書検証、Intercept、Scope、Match & Replace、パッシブスキャンは Settings に残り、次回の起動に引き継がれます。
 
@@ -8,20 +8,23 @@
 
 - Proxy。通信を新しい順に並べます。絞り込み、本文検索、Intercept、右クリックメニューはここです。
 - Target。同じ履歴をドメインごとに分けます。`http` と `https`、標準でないポートは別のドメインです。行を選ぶと、その通信のリクエストとレスポンスを表示します。
-- Repeater。履歴から送るか、自分で書いたリクエストを直接送れます。リクエスト行に書いた版で送ります。
+- Repeater。履歴から送るか、自分で書いたリクエストを直接送れます。リクエスト行に書いた版で送ります。届いたレスポンスは、次に Send を押すまで残ります。
 - Intruder。`§` で囲んだ位置に、自分で用意したペイロードを送ります。
+- Race。履歴から 1 件ずつ追加し、並べてからまとめて送ります。別々の接続で同時に送る、1 本の接続で順に送る、最後のバイトを揃えて送る、から選べます。1 回は 20 件までです。
 - Passive scan。履歴に残った通信から、API キーやトークン、セキュリティヘッダと Cookie の問題を探します。初期状態はオフです。
-- Open Browser。プロキシ経由の専用 Chromium です。
+- Open Browser。プロキシ経由の専用 Chromium です。Basic 認証を求められたときは、その場でユーザー名とパスワードを入れられます。
 
 ## できること
 
 - HTTP/1.1 と HTTP/2 の中継。上流が ALPN で選んだプロトコルだけを、クライアント側にも使います。HTTP/1 と HTTP/2 の変換はしません。
 - HTTP history。通信はテンポラリの SQLite に新しい順で残し、件数の上限はありません。メソッド、ステータス、拡張子、MIME、本文の検索で絞り込めます。同じ通信の更新は 1 件にまとまります。終了するとファイルごと消えます。
-- 履歴の右クリック。Send to Repeater、Send to Intruder、Copy URL、Save log、Clear history があります。Save log は JSON です。拡張子が `.sqlite`、`.sqlite3`、`.db` のときは SQLite です。WebSocket の保存ログに入るのは握手の HTTP です。
+- 履歴の右クリック。Send to Repeater、Send to Intruder、Send to Race、Copy URL、リクエストとレスポンスのコピー、Save log、Clear history があります。Save log は JSON です。拡張子が `.sqlite`、`.sqlite3`、`.db` のときは SQLite です。WebSocket の保存ログに入るのは握手の HTTP です。Settings では、履歴のリクエストとレスポンスを上下に並べて同時に表示できます。
 - Scope。ホストとパスの正規表現で対象を決め、履歴の表示、Intercept、Intruder の送信先に使います。
 - Match & Replace。リクエストとレスポンスのヘッダや本文を、Intercept の前に正規表現で置換します。Intercept がオフでも動きます。
 - Intercept。リクエストとレスポンスを別々に止め、Forward または Drop できます。止まっているものをまとめて流す Forward all があります。初期状態はオフです。
-- Intruder の送り方は Sniper、Battering ram、Pitchfork、Cluster bomb です。リストはテキストファイルから 1 行 1 件で読み込めます。送り方は 1 件ずつ、または並列です。1 回の攻撃は 5000 件までです。
+- Intruder の送り方は Sniper、Battering ram、Pitchfork、Cluster bomb です。ペイロードはリスト、数値、日付です。接頭辞、接尾辞、URL エンコード、Base64 を順にかけられます。リストはテキストファイルから 1 行 1 件で読み込めます。送り方は 1 件ずつ、または並列です。1 回の攻撃は 5000 件までです。
+- Race。同じ宛先なら 1 本の接続で順に送れます。最後のバイトを揃える送信では、HTTP/2 は 1 本の接続、HTTP/1.1 は接続ごとに最後の 1 バイトです。各結果は履歴に Race として残ります。
+- Repeater、Intruder、Race では、表示中のリクエストとレスポンスを検索して一致を目立たせられます。
 - WebSocket。HTTP/1.1 の Upgrade と、相手が対応しているときの HTTP/2 extended CONNECT を中継します。対応していない相手では、ブラウザが開き直す HTTP/1.1 の接続を中継します。メッセージは、その握手の履歴を開くと流れます。1 接続あたり 1000 件まで、1 件の表示は 64KB までです。
 - パッシブスキャン。同じドメインの同じヘッダ問題は 1 件にまとめ、結果はドメインごとに並びます。選ぶとその通信のリクエストとレスポンスを表示します。WebSocket のフレームは見ません。新しいリクエストは出しません。
 - 他のブラウザ。プロキシを ytProxy の待受に向け、`http://ytproxy/` を開くと CA 証明書をダウンロードできます。
@@ -30,7 +33,7 @@
 
 ## まだないもの
 
-パスの自動探索、Collaborator、プラグイン、クローラ、レポート、Decoder、Comparer は入っていません。ペイロードの自動生成もありません。
+パスの自動探索、Collaborator、プラグイン、クローラ、レポート、Decoder、Comparer は入っていません。攻撃用の定型ペイロードもありません。
 
 ## 起動
 
@@ -86,7 +89,7 @@ HTTP/2 は Node.js の HTTP/2 実装が通す範囲だけを扱います。画�
 | `src/main` | ウィンドウ、CA の保存、専用ブラウザ、履歴 |
 | `src/features` | パッシブスキャンと、ドメインごとの一覧。中継のソケットには触れません |
 | `src/preload` | 描画プロセスへ渡す限定された API |
-| `src/renderer` | Proxy、Target、Repeater、Intruder、Passive scan、Settings、ブラウザの操作部 |
+| `src/renderer` | Proxy、Target、Repeater、Intruder、Race、Passive scan、Settings、ブラウザの操作部 |
 | `tests` | パーサとプロキシのテスト |
 
 描画プロセスは sandbox され、Node.js を直接は使いません。プロキシのポートが自分で返すのは `http://ytproxy/` の証明書ページだけで、設定や履歴の操作 API は出しません。
