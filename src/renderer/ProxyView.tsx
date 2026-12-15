@@ -19,6 +19,7 @@ export function ProxyView(props: {
   onDraft: (item: InterceptItem, text: string) => void
   onSendToRepeater: (detail: ExchangeDetail) => void
   onSendToIntruder: (detail: ExchangeDetail) => void
+  onSendToRace: (detail: ExchangeDetail) => void
   onClearHistory: () => void
   scope: ScopeSettings
   split: boolean
@@ -165,14 +166,15 @@ export function ProxyView(props: {
     if (node) node.scrollTop = node.scrollHeight
   }, [socketMessages])
 
-  async function sendRow(id: number, target: 'repeater' | 'intruder') {
+  async function sendRow(id: number, target: 'repeater' | 'intruder' | 'race') {
     const detail = await props.loadDetail(id)
     if (!detail?.requestText.trim()) {
       setSaveNote('送信できるリクエストがありません')
       return
     }
     if (target === 'repeater') props.onSendToRepeater(detail)
-    else props.onSendToIntruder(detail)
+    else if (target === 'intruder') props.onSendToIntruder(detail)
+    else props.onSendToRace(detail)
   }
 
   async function copyPart(id: number, part: 'request' | 'response' | 'both') {
@@ -304,6 +306,7 @@ export function ProxyView(props: {
                       <td className="url" title={item.url}>
                         {item.source === 'repeater' ? <span className="tag">Repeater</span> : null}
                         {item.source === 'intruder' ? <span className="tag">Intruder</span> : null}
+                        {item.source === 'race' ? <span className="tag">Race</span> : null}
                         {item.url}
                       </td>
                       <td>{item.error ? 'ERR' : (item.status ?? '…')}</td>
@@ -335,6 +338,12 @@ export function ProxyView(props: {
               const id = menu.item.id
               setMenu(null)
               void sendRow(id, 'intruder')
+            }}
+            onSendToRace={() => {
+              if (!menu.item) return
+              const id = menu.item.id
+              setMenu(null)
+              void sendRow(id, 'race')
             }}
             onCopyUrl={() => {
               const url = menu.item?.url ?? ''
@@ -384,6 +393,9 @@ export function ProxyView(props: {
               </button>
               <button type="button" onClick={() => void sendRow(displayed.id, 'intruder')}>
                 Send to Intruder
+              </button>
+              <button type="button" onClick={() => void sendRow(displayed.id, 'race')}>
+                Send to Race
               </button>
             </div>
             {displayed.error ? <p className="note">{displayed.error}</p> : null}
@@ -449,6 +461,7 @@ function HistoryMenu(props: {
   onClose: () => void
   onSendToRepeater: () => void
   onSendToIntruder: () => void
+  onSendToRace: () => void
   onCopyUrl: () => void
   onCopyPart: (part: 'request' | 'response' | 'both') => void
   onSaveLog: () => void
@@ -493,6 +506,9 @@ function HistoryMenu(props: {
       </button>
       <button type="button" role="menuitem" disabled={!props.menu.item} onClick={props.onSendToIntruder}>
         Send to Intruder
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item} onClick={props.onSendToRace}>
+        Send to Race
       </button>
       <button type="button" role="menuitem" disabled={!props.menu.item?.url} onClick={props.onCopyUrl}>
         Copy URL

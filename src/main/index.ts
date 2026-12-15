@@ -10,6 +10,8 @@ import { createBrowser } from './browser.js'
 import { createPassiveWatch } from '../features/passive-scan/watch.js'
 import { urlInScope } from '../shared/scope.js'
 import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
+import type { SendGroupResponse } from '../shared/group-send.js'
+import { prepareGroup, type SendGroupMode } from '../shared/group-send.js'
 import { historySummary, type AppState, type BrowserCommand, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent, type WebSocketLog } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -21,6 +23,7 @@ type ChildMessage =
   | { type: 'ready'; port: number; host: string; restored?: boolean; message?: string }
   | { type: 'fatal'; message: string }
   | { type: 'repeat-result'; token: number; result: RepeatResult }
+  | { type: 'group-result'; token: number; result: SendGroupResponse }
   | { type: 'released'; token: number; keys: string[] }
   | ProxyEvent
 
@@ -39,10 +42,12 @@ let pendingSettings: Pick<ProxySettings, 'host' | 'port' | 'verifyUpstream'> | n
 let rebindWaiter: { resolve: () => void; reject: (error: Error) => void } | null = null
 const intercepts: InterceptItem[] = []
 const repeaters = new Map<number, (result: RepeatResult) => void>()
+const groups = new Map<number, (result: SendGroupResponse) => void>()
 const releaseWaiters = new Map<number, (keys: string[]) => void>()
 const FORWARDED_LIMIT = 4096
 const forwarded = new Map<string, true>()
 let repeatToken = 1
+let groupToken = 1
 let releaseToken = 1
 
 const passive = createPassiveWatch({
@@ -183,6 +188,8 @@ function proxyUnavailable(message: string): void {
     resolve({ ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: 0 })
   }
   repeaters.clear()
+  for (const resolve of groups.values()) resolve({ ok: false, error: message, results: [] })
+  groups.clear()
   for (const resolve of releaseWaiters.values()) resolve([])
   releaseWaiters.clear()
   intercepts.length = 0
@@ -202,6 +209,11 @@ function onChild(message: ChildMessage): void {
   if (message.type === 'repeat-result') {
     repeaters.get(message.token)?.(message.result)
     repeaters.delete(message.token)
+    return
+  }
+  if (message.type === 'group-result') {
+    groups.get(message.token)?.(message.result)
+    groups.delete(message.token)
     return
   }
   if (message.type === 'intercept-cancel') {
@@ -530,6 +542,23 @@ ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; sou
       requestText: input.requestText,
       source: input.source === 'intruder' ? 'intruder' : 'repeater',
     })
+  })
+})
+ipcMain.handle('group:send', (_event, input: { mode?: SendGroupMode; items?: { url?: string; requestText?: string }[] }) => {
+  const mode = input?.mode
+  if (mode !== 'separate' && mode !== 'single' && mode !== 'single-packet') {
+    return { ok: false, error: '送信形式が不正です', results: [] }
+  }
+  const items = Array.isArray(input?.items)
+    ? input.items.map((item) => ({ url: String(item?.url ?? ''), requestText: String(item?.requestText ?? '') }))
+    : []
+  const prepared = prepareGroup(items, mode)
+  if (!prepared.ok) return { ok: false, error: prepared.error, results: [] }
+  if (!child || port === null || rebindWaiter) return { ok: false, error: 'プロキシが待受中ではありません', results: [] }
+  const token = groupToken++
+  return new Promise<SendGroupResponse>((resolve) => {
+    groups.set(token, resolve)
+    child?.postMessage({ type: 'group-send', token, mode, items })
   })
 })
 ipcMain.handle('browser:open', () => browser.open())

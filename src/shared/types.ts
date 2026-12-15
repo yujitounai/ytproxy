@@ -3,7 +3,7 @@ import type { ScopeSettings } from './scope.js'
 
 export type ExchangeDetail = {
   id: number
-  source: 'proxy' | 'repeater' | 'intruder'
+  source: 'proxy' | 'repeater' | 'intruder' | 'race'
   method: string
   url: string
   status: number | null
@@ -18,7 +18,7 @@ export type ExchangeDetail = {
 
 export type HistorySummary = {
   id: number
-  source: 'proxy' | 'repeater' | 'intruder'
+  source: 'proxy' | 'repeater' | 'intruder' | 'race'
   method: string
   url: string
   status: number | null

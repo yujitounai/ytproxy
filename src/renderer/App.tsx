@@ -7,10 +7,11 @@ import { BrowserChrome } from './BrowserChrome'
 import { type FeaturePaneId, workbenchFeatures } from './features'
 import { IntruderView } from './IntruderView'
 import { ProxyView } from './ProxyView'
+import { RaceView } from './RaceView'
 import { RepeaterView } from './RepeaterView'
 import { SettingsView } from './SettingsView'
 
-type PaneId = 'proxy' | 'repeater' | 'intruder' | 'settings' | FeaturePaneId
+type PaneId = 'proxy' | 'repeater' | 'intruder' | 'race' | 'settings' | FeaturePaneId
 
 const DEFAULT_REQUEST = 'GET / HTTP/1.1\nHost: example.com\nAccept: */*\n'
 
@@ -45,6 +46,8 @@ function Workbench() {
   const [intruderUrl, setIntruderUrl] = useState('https://example.com/')
   const [intruderRequest, setIntruderRequest] = useState(DEFAULT_REQUEST)
   const [intruderEpoch, setIntruderEpoch] = useState(0)
+  const [raceSend, setRaceSend] = useState<{ nonce: number; url: string; requestText: string } | null>(null)
+  const raceNonce = useRef(0)
   const [repeatResult, setRepeatResult] = useState<RepeatResult | null>(null)
   const [repeatPending, setRepeatPending] = useState(false)
   const repeatVersion = useRef(0)
@@ -160,6 +163,12 @@ function Workbench() {
     setPane('intruder')
   }
 
+  function sendToRace(detail: { url: string; requestText: string }) {
+    raceNonce.current += 1
+    setRaceSend({ nonce: raceNonce.current, url: detail.url, requestText: detail.requestText })
+    setPane('race')
+  }
+
   return (
     <div className="app">
       <header className="topbar">
@@ -201,6 +210,9 @@ function Workbench() {
         <button type="button" className={pane === 'intruder' ? 'active' : ''} onClick={() => setPane('intruder')}>
           Intruder
         </button>
+        <button type="button" className={pane === 'race' ? 'active' : ''} onClick={() => setPane('race')}>
+          Race
+        </button>
         {workbenchFeatures
           .filter((feature) => feature.place === 'tools')
           .map((feature) => (
@@ -227,6 +239,7 @@ function Workbench() {
           }}
           onSendToRepeater={sendToRepeater}
           onSendToIntruder={sendToIntruder}
+          onSendToRace={sendToRace}
           onClearHistory={clearHistory}
           loadDetail={loadDetail}
           scope={state.scope ?? EMPTY_SCOPE}
@@ -269,6 +282,9 @@ function Workbench() {
           <feature.Pane />
         </div>
       ))}
+      <div className={pane === 'race' ? 'pane-slot' : 'pane-slot hidden'}>
+        <RaceView incoming={raceSend} />
+      </div>
       <div className={pane === 'intruder' ? 'pane-slot' : 'pane-slot hidden'}>
         <IntruderView
           key={intruderEpoch}

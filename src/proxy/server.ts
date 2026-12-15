@@ -26,6 +26,8 @@ import {
 import { certificateResponse } from './cert-page.js'
 import { alpnFromClientHello, readClientHelloRecord } from './client-hello.js'
 import { requestMethod, servePlain, serveTunnel, type ProxyHooks } from './h1.js'
+import { sendGroup as runSendGroup } from './group-send.js'
+import type { SendGroupItem, SendGroupMode, SendGroupResponse } from '../shared/group-send.js'
 import { ByteQueue } from './queue.js'
 
 const REPEAT_IDLE_MS = 30_000
@@ -42,6 +44,7 @@ export type ProxyController = {
   decide(id: number, direction: 'request' | 'response', action: 'forward' | 'drop', text?: string): void
   release(overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }>): string[]
   repeat(input: { url: string; requestText: string; source?: 'repeater' | 'intruder' }): Promise<RepeatResult>
+  sendGroup(input: { mode: SendGroupMode; items: SendGroupItem[] }): Promise<SendGroupResponse>
   on(listener: (event: ProxyEvent) => void): () => void
   close(): Promise<void>
 }
@@ -286,6 +289,9 @@ export async function startProxy(options: {
         })
       }
       return repeatRequest(input, { rejectUnauthorized, nextId: () => next++, emit })
+    },
+    sendGroup(input) {
+      return runSendGroup(input, { rejectUnauthorized, nextId: () => next++, emit })
     },
     on(listener) {
       listeners.add(listener)

@@ -1,5 +1,6 @@
 import type { MatchReplaceRule } from '../shared/match-replace.js'
 import type { ScopeSettings } from '../shared/scope.js'
+import type { SendGroupItem, SendGroupMode, SendGroupResponse } from '../shared/group-send.js'
 import type { RepeatResult } from '../shared/types.js'
 import type { CertificateAuthority } from './certs.js'
 import { startProxy, type ProxyController } from './server.js'
@@ -17,6 +18,7 @@ type Inbound =
   | { type: 'decide'; id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text?: string }
   | { type: 'release'; token: number; overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }> }
   | { type: 'repeat'; token: number; url: string; requestText: string; source?: 'repeater' | 'intruder' }
+  | { type: 'group-send'; token: number; mode: SendGroupMode; items: SendGroupItem[] }
   | { type: 'close' }
 
 const parent = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort
@@ -78,6 +80,15 @@ async function handle(message: Inbound): Promise<void> {
         }
       }
       parent?.postMessage({ type: 'repeat-result', token: message.token, result })
+    }
+    if (message.type === 'group-send') {
+      let result: SendGroupResponse
+      try {
+        result = await proxy.sendGroup({ mode: message.mode, items: message.items })
+      } catch (error) {
+        result = { ok: false, error: error instanceof Error ? error.message : 'group send failed', results: [] }
+      }
+      parent?.postMessage({ type: 'group-result', token: message.token, result })
     }
     if (message.type === 'close') await proxy.close()
   } catch (error) {

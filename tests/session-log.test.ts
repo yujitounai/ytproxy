@@ -46,6 +46,8 @@ describe('session log', () => {
     expect(summaries).toHaveLength(2500)
     expect(summaries[0]?.id).toBe(2500)
     expect(summaries.at(-1)).toMatchObject({ id: 1, status: 204, length: 3, error: 'late' })
+    session.upsert(item(2501, { source: 'race' }))
+    expect(session.summaries().find((entry) => entry.id === 2501)?.source).toBe('race')
     expect(session.get(1)?.responseText).toBe('done')
     expect(session.get(99999)).toBeNull()
     const secret = `${'x'.repeat(4000)}session=abc123${'y'.repeat(4000)}`

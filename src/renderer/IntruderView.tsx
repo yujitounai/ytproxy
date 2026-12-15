@@ -294,14 +294,13 @@ export function IntruderView(props: {
               Clear §
             </button>
           </div>
-          <textarea
-            ref={requestRef}
-            className="request-editor"
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            value={props.requestText}
-            onChange={(event) => props.onChangeRequest(event.target.value)}
+          <MessagePane
+            text={props.requestText}
+            readOnly={false}
+            editable
+            searchable
+            textareaRef={requestRef}
+            onChange={props.onChangeRequest}
           />
           <div className="payloads">
             {usedSets.map((set, index) => {
@@ -522,10 +521,13 @@ export function IntruderView(props: {
             </div>
           ) : null}
           {chosen?.error && chosen.error !== 'stopped' ? <p className="note">{chosen.error}</p> : null}
-          {chosen && side === 'request' ? (
-            <MessagePane text={chosen.requestText} readOnly={false} resetKey={`${chosen.index}:request`} />
-          ) : chosen && !chosen.pending ? (
-            <MessagePane text={chosen.responseText} readOnly={false} resetKey={`${chosen.index}:response`} />
+          {chosen && (side === 'request' || !chosen.pending) ? (
+            <MessagePane
+              text={side === 'request' ? chosen.requestText : chosen.responseText}
+              readOnly={false}
+              searchable
+              resetKey={`${chosen.index}:${side}`}
+            />
           ) : (
             <p className="empty-pane">{chosen ? '応答を待っています。' : '結果を選ぶと、ここにリクエストと応答を表示します。'}</p>
           )}

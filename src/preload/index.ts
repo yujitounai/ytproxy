@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { SendGroupMode, SendGroupResponse } from '../shared/group-send.js'
 import type { ProxySettings } from '../shared/settings.js'
 import type { AppState, BrowserAuthPrompt, BrowserCommand, BrowserTab, ExchangeDetail, HistoryHit, HistorySummary, InterceptItem, InterceptSettings, PassiveFinding, RepeatResult, UiEvent, WebSocketLog } from '../shared/types.js'
 
@@ -23,6 +24,8 @@ const api = {
     ipcRenderer.invoke('intercept:release', overrides),
   repeat: (input: { url: string; requestText: string; source?: 'repeater' | 'intruder' }): Promise<RepeatResult> =>
     ipcRenderer.invoke('repeat', input),
+  sendGroup: (input: { mode: SendGroupMode; items: { url: string; requestText: string }[] }): Promise<SendGroupResponse> =>
+    ipcRenderer.invoke('group:send', input),
   openBrowser: (): Promise<void> => ipcRenderer.invoke('browser:open'),
   browser: (command: BrowserCommand): Promise<void> => ipcRenderer.invoke('browser:command', command),
   currentBrowserAuth: (): Promise<BrowserAuthPrompt | null> => ipcRenderer.invoke('browser:auth-current'),

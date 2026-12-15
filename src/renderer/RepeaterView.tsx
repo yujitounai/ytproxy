@@ -27,7 +27,7 @@ export function RepeaterView(props: {
           URL
           <input value={props.url} spellCheck={false} onChange={(event) => props.onChangeUrl(event.target.value)} />
         </label>
-        <MessagePane text={props.requestText} readOnly={false} editable onChange={props.onChangeRequest} />
+        <MessagePane text={props.requestText} readOnly={false} editable searchable onChange={props.onChangeRequest} />
       </section>
       <section className="editor">
         <div className="panel-head">
@@ -39,7 +39,7 @@ export function RepeaterView(props: {
           ) : null}
         </div>
         {props.result?.error ? <p className="note">{props.result.error}</p> : null}
-        {props.result ? <MessagePane text={props.result.responseText} readOnly={false} /> : <p className="empty-pane">Send すると、ここに応答を表示します。</p>}
+        {props.result ? <MessagePane text={props.result.responseText} readOnly={false} searchable /> : <p className="empty-pane">Send すると、ここに応答を表示します。</p>}
       </section>
     </div>
   )
