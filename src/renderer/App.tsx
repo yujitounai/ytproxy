@@ -252,8 +252,8 @@ function Workbench() {
           requestText={repeatRequest}
           pending={repeatPending}
           result={repeatResult}
-          onChangeUrl={(url) => { invalidateRepeat(); setRepeatUrl(url) }}
-          onChangeRequest={(text) => { invalidateRepeat(); setRepeatRequest(text) }}
+          onChangeUrl={setRepeatUrl}
+          onChangeRequest={setRepeatRequest}
           onSend={() => void send()}
           onSendToIntruder={() => sendToIntruder({ url: repeatUrl, requestText: repeatRequest })}
         />
