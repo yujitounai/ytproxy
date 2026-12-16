@@ -52,4 +52,21 @@ describe('browser auth queue', () => {
     expect(seen).toEqual([null, null])
     expect(queue.current()).toBeNull()
   })
+
+  it('withdraws one waiter and drops the prompt once nobody is waiting for it', () => {
+    const queue = createAuthQueue()
+    const seen: string[] = []
+    const one = (reply: { username: string | null }) => seen.push(`one:${reply.username}`)
+    const two = (reply: { username: string | null }) => seen.push(`two:${reply.username}`)
+    const other = (reply: { username: string | null }) => seen.push(`other:${reply.username}`)
+    const first = queue.push(basic, one)
+    queue.push(basic, two)
+    queue.push({ ...basic, realm: 'Other' }, other)
+    expect(queue.withdraw(one)).toEqual({ removed: true, wasShowing: false, next: first })
+    const gone = queue.withdraw(two)
+    expect(gone.removed && gone.wasShowing && gone.next?.realm).toBe('Other')
+    expect(queue.withdraw(two).removed).toBe(false)
+    expect(queue.settle(gone.next?.id ?? 0, { username: 'u', password: 'p' }).ok).toBe(true)
+    expect(seen).toEqual(['other:u'])
+  })
 })

@@ -49,6 +49,9 @@ export function BrowserAuth() {
         {prompt.isProxy ? `プロキシ (${targetOf(prompt)})` : targetOf(prompt)} が {schemeLabel(prompt.scheme)} 認証を求めています。
       </p>
       {prompt.realm ? <p>領域: {prompt.realm}</p> : null}
+      {!prompt.isProxy && prompt.url.toLowerCase().startsWith('http://') ? (
+        <p className="note">この接続は暗号化されていません。入力した内容は、そのまま平文で送られます。</p>
+      ) : null}
       <label>
         ユーザー名
         <input value={username} autoFocus spellCheck={false} autoComplete="off" disabled={busy} onChange={(event) => setUsername(event.target.value)} />

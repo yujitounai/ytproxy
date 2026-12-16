@@ -30,6 +30,8 @@ export function MessagePane(props: {
 
   useEffect(() => {
     setMode('raw')
+    // 別のメッセージへ移ったら、前のメッセージで見ていた番号ではなく、先頭の一致から見る。
+    setActive(0)
   }, [props.resetKey])
 
   useEffect(() => {
@@ -115,6 +117,8 @@ export function MessagePane(props: {
         <div className={searching ? 'find-editor searching' : 'find-editor'}>
           <pre ref={backRef} className="find-back" aria-hidden="true">
             {searching ? body : null}
+            {/* textarea は末尾の改行の後にも空行を持つ。同じ高さにそろえる。 */}
+            {searching && props.text.endsWith('\n') ? '\n' : null}
           </pre>
           <textarea
             ref={setArea}

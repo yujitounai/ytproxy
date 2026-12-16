@@ -416,6 +416,8 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
   // 自動保存は Scope と置換だけを書く。待受や Intercept の確定済みの値は上書きしない。
   const toolsOnly = Boolean(input && typeof input === 'object' && (input as { toolsOnly?: unknown }).toolsOnly === true)
   const listenChanged = next.host !== saved.host || next.port !== saved.port || next.verifyUpstream !== saved.verifyUpstream
+  // 確認ダイアログに答えさせてから断らないよう、先に調べる。ダイアログの間に始まった場合に備えて、後でもう一度調べる。
+  if (!toolsOnly && (rebindWaiter || (starting && listenChanged))) throw new Error('待受の準備中です')
   if (!toolsOnly && next.host !== saved.host && !isLoopbackAddress(next.host)) {
     // 認証のないプロキシを外部に公開すると、LAN 上の誰でもこの Mac の内側へ到達できる。
     const parent = BrowserWindow.getFocusedWindow() ?? mainWindow
@@ -430,8 +432,8 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
     }
     const choice = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
     if (choice.response !== 1) throw new Error('外部公開をキャンセルしました')
+    if (!toolsOnly && (rebindWaiter || (starting && listenChanged))) throw new Error('待受の準備中です')
   }
-  if (!toolsOnly && (rebindWaiter || (starting && listenChanged))) throw new Error('待受の準備中です')
   const passiveChanged = !toolsOnly && next.passiveScan !== saved.passiveScan
   saved = toolsOnly
     ? { ...saved, scope: next.scope, rules: next.rules }

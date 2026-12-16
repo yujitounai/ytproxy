@@ -78,7 +78,10 @@ export function IntruderView(props: {
 
   function markSelection() {
     const node = requestRef.current
-    if (!node) return
+    if (!node) {
+      setNotice('Mark § は Raw 表示で使えます。リクエスト欄の Raw に切り替えてください。')
+      return
+    }
     const from = node.selectionStart ?? props.requestText.length
     const to = node.selectionEnd ?? from
     const next = `${props.requestText.slice(0, from)}§${props.requestText.slice(from, to)}§${props.requestText.slice(to)}`

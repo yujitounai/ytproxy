@@ -33,6 +33,8 @@ export function createBrowser(host: BrowserHost) {
   let authClosing = false
   let browserClosing = false
   const authQueue = createAuthQueue()
+  // タブごとの、まだ答えが出ていない認証要求。タブを閉じたときに取り下げる。
+  const tabWaiters = new Map<number, Set<{ waiter: (reply: { username: string | null; password: string | null }) => void; finish: (username: string | null, password: string | null) => void }>>()
 
   function publish(): void {
     const payload: BrowserTab[] = tabs.map((tab) => ({
@@ -120,7 +122,20 @@ export function createBrowser(host: BrowserHost) {
         scheme: authInfo.scheme,
         isProxy: authInfo.isProxy,
       }
-      const visible = authQueue.push(challenge, (reply) => finish(reply.username, reply.password))
+      const waiter = (reply: { username: string | null; password: string | null }) => {
+        finish(reply.username, reply.password)
+        forget()
+      }
+      const owner = tab.id
+      const entry = { waiter, finish }
+      const forget = () => tabWaiters.get(owner)?.delete(entry)
+      let held = tabWaiters.get(owner)
+      if (!held) {
+        held = new Set()
+        tabWaiters.set(owner, held)
+      }
+      held.add(entry)
+      const visible = authQueue.push(challenge, waiter)
       if (visible) showAuthDialog()
     })
   }
@@ -180,6 +195,19 @@ export function createBrowser(host: BrowserHost) {
     if (!authDialog || authDialog.isDestroyed()) return
     authClosing = true
     authDialog.close()
+  }
+
+  function dropTabAuth(tabId: number): void {
+    const held = tabWaiters.get(tabId)
+    tabWaiters.delete(tabId)
+    if (!held) return
+    for (const entry of held) {
+      const result = authQueue.withdraw(entry.waiter)
+      entry.finish(null, null)
+      if (!result.removed || !result.wasShowing) continue
+      if (result.next) publishAuth()
+      else closeAuthDialog()
+    }
   }
 
   function answerAuth(senderId: number, promptId: number, username: string | null, password: string | null): void {
@@ -244,6 +272,9 @@ export function createBrowser(host: BrowserHost) {
     })
     window.on('closed', () => {
       browserClosing = false
+      for (const tab of tabs) {
+        if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close()
+      }
       tabs = []
       window = null
       publish()
@@ -272,6 +303,9 @@ export function createBrowser(host: BrowserHost) {
       const tab = tabs[index]
       if (!tab || !window) return
       window.contentView.removeChildView(tab.view)
+      dropTabAuth(tab.id)
+      // 外しただけでは、ページは裏で動き続ける。閉じて通信も止める。
+      if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close()
       tabs.splice(index, 1)
       if (activeId === tab.id) activeId = tabs[Math.max(0, index - 1)]?.id ?? 0
       if (tabs.length === 0) await createTab('about:blank')

@@ -52,6 +52,24 @@ export function createAuthQueue() {
     return { ok: true, next: current() }
   }
 
+  // 待っている要求が先に無くなったとき(タブを閉じたなど)に、その分だけ取り除く。
+  // 領域に待つ要求が残らなければ、その領域のダイアログも消す。
+  function withdraw(waiter: Waiter): { removed: boolean; wasShowing: boolean; next: BrowserAuthPrompt | null } {
+    for (const [id, bucket] of buckets) {
+      const at = bucket.waiters.indexOf(waiter)
+      if (at === -1) continue
+      bucket.waiters.splice(at, 1)
+      if (bucket.waiters.length > 0) return { removed: true, wasShowing: false, next: current() }
+      buckets.delete(id)
+      const position = order.indexOf(id)
+      if (position !== -1) order.splice(position, 1)
+      const wasShowing = showing === id
+      if (wasShowing) showing = order[0] ?? null
+      return { removed: true, wasShowing, next: current() }
+    }
+    return { removed: false, wasShowing: false, next: current() }
+  }
+
   function cancelAll(): void {
     const pending = [...buckets.values()]
     buckets.clear()
@@ -62,7 +80,7 @@ export function createAuthQueue() {
     }
   }
 
-  return { push, current, settle, cancelAll }
+  return { push, current, settle, withdraw, cancelAll }
 }
 
 function key(challenge: AuthChallenge): string {

@@ -75,6 +75,22 @@ describe('sendGroup', () => {
     expect(result.results.map((item) => item.status)).toEqual([200, 200])
     expect(gate.connections).toBe(2)
   })
+
+  it('stops a single connection when a chunked response is over the limit instead of reading the rest as the next response', async () => {
+    const server = http.createServer((_req, res) => {
+      res.write(Buffer.alloc(1024 * 1024, 0x61))
+      for (let count = 0; count < 9; count += 1) res.write(Buffer.alloc(1024 * 1024, 0x61))
+      res.end()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    closers.push(() => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()) }))
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('no port')
+    const item = { url: `http://127.0.0.1:${address.port}/`, requestText: `GET / HTTP/1.1\nHost: 127.0.0.1:${address.port}\n\n` }
+    const result = await run('single', [item, item])
+    expect(result.results.map((entry) => entry.ok)).toEqual([false, false])
+    expect(result.results[0]?.error).toBe('body too large')
+  })
 })
 
 async function run(mode: SendGroupMode, items: { url: string; requestText: string }[]) {

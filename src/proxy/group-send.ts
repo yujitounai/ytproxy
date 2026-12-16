@@ -373,6 +373,8 @@ async function readHttp1(queue: ByteQueue, method: string): Promise<Outcome> {
     if (status.status >= 100 && status.status < 200) continue
     const mode = responseBodyMode(parsed.headers, method, status.status)
     const body = await readBody(queue, mode, null, CAPTURE_LIMIT, BUFFER_LIMIT)
+    // 上限を超えた chunked は、残りが接続に残る。次の応答として読まないよう、ここで打ち切る(HTTP/2 と同じ扱い)。
+    if (body.overflow) throw new Error('body too large')
     const decoded = decodeForDisplay(parsed.headers, body.decoded, body.truncated)
     const formatted = formatMessage(
       `${status.version} ${status.status} ${status.reason || reasonPhrase(status.status)}`.trim(),
