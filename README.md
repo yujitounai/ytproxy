@@ -18,7 +18,7 @@
 
 - HTTP/1.1 と HTTP/2 の中継。上流が ALPN で選んだプロトコルだけを、クライアント側にも使います。HTTP/1 と HTTP/2 の変換はしません。
 - HTTP history。通信はテンポラリの SQLite に新しい順で残し、件数の上限はありません。メソッド、ステータス、拡張子、MIME、本文の検索で絞り込めます。同じ通信の更新は 1 件にまとまります。終了するとファイルごと消えます。
-- 履歴の右クリック。Send to Repeater、Send to Intruder、Send to Race、Copy URL、リクエストとレスポンスのコピー、Save log、Clear history があります。Save log は JSON です。拡張子が `.sqlite`、`.sqlite3`、`.db` のときは SQLite です。WebSocket の保存ログに入るのは握手の HTTP です。Settings では、履歴のリクエストとレスポンスを上下に並べて同時に表示できます。
+- 履歴の右クリック。Send to Repeater、Send to Intruder、Send to Race、Copy URL、リクエストとレスポンスのコピー、Open log、Save log、Clear history があります。Save log は JSON です。拡張子が `.sqlite`、`.sqlite3`、`.db` のときは SQLite です。Open log は、そのファイルを今の履歴として開き直します。履歴が残っているときは、置き換える前に確認します。パッシブスキャンがオンなら、開いた通信も見ます。WebSocket の保存ログに入るのは握手の HTTP です。Settings では、履歴のリクエストとレスポンスを上下に並べて同時に表示できます。
 - Scope。ホストとパスの正規表現で対象を決め、履歴の表示、Intercept、Intruder の送信先に使います。
 - Match & Replace。リクエストとレスポンスのヘッダや本文を、Intercept の前に正規表現で置換します。Intercept がオフでも動きます。
 - Intercept。リクエストとレスポンスを別々に止め、Forward または Drop できます。止まっているものをまとめて流す Forward all があります。初期状態はオフです。

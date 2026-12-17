@@ -38,6 +38,7 @@ export type ProxyController = {
   port: number
   /** 次に払い出される ID。待受を作り直したときに ID を引き継ぐために使う。 */
   nextId(): number
+  advanceId(atLeast: number): void
   caCertPem: string
   setIntercept(settings: InterceptSettings): void
   setTools(tools: { scope: ScopeSettings; rules: MatchReplaceRule[] }): void
@@ -253,6 +254,9 @@ export async function startProxy(options: {
   return {
     port,
     nextId: () => next,
+    advanceId(atLeast) {
+      if (Number.isInteger(atLeast) && atLeast > next) next = atLeast
+    },
     caCertPem: ca.certPem,
     setIntercept(settings) {
       intercept = { ...settings }

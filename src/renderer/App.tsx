@@ -58,11 +58,17 @@ function Workbench() {
     const api = window.webproxy
     if (!api) return
     let historyValid = true
+    let historyEpoch = 0
     const unsub = api.onEvent((event) => {
       if (event.type === 'state') setState(withTools(event.state))
       if (event.type === 'history-clear') {
+        const ticket = ++historyEpoch
         historyValid = false
         setHistory([])
+        void api.getHistory().then((items) => {
+          if (ticket !== historyEpoch) return
+          setHistory((current) => mergeSummaries(items, current).sort((a, b) => b.id - a.id))
+        })
       }
       if (event.type === 'exchange') {
         setHistory((current) => mergeHistory(current, [event.summary]))
@@ -86,6 +92,7 @@ function Workbench() {
     })
     void api.getIntercepts().then((items) => setIntercepts(items.filter((item) => !removed.has(holdKey(item)))))
     return () => {
+      historyEpoch += 1
       historyValid = false
       unsub()
     }

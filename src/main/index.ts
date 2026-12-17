@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, utilityProcess, type UtilityProcess } from 'electron'
 import { loadCertificateAuthority } from './ca.js'
-import { writeProxyLog } from './log-file.js'
+import { readProxyLog, writeProxyLog } from './log-file.js'
 import { readSettings, writeSettings } from './settings-file.js'
 import { discardSession, openSessionLog, type SessionLog } from './session-log.js'
 import { createBrowser } from './browser.js'
@@ -34,6 +34,7 @@ let port: number | null = null
 let intercept: InterceptSettings = { requests: false, responses: false }
 let error: string | null = null
 let session: SessionLog | null = null
+let nextHistoryId = 1
 let settingsPath = ''
 let saved: ProxySettings = { ...DEFAULT_SETTINGS }
 let liveHost = saved.host
@@ -164,7 +165,16 @@ async function boot(): Promise<void> {
     port: saved.port,
     ca,
     rejectUnauthorized: saved.verifyUpstream,
+    startId: nextHistoryId,
   })
+}
+
+function raiseHistoryId(id: number): void {
+  if (Number.isInteger(id) && id + 1 > nextHistoryId) nextHistoryId = id + 1
+}
+
+function publishHistoryId(): void {
+  child?.postMessage({ type: 'advance-id', next: nextHistoryId })
 }
 
 function rememberForwarded(key: string): void {
@@ -235,6 +245,7 @@ function onChild(message: ChildMessage): void {
     return
   }
   if (message.type === 'exchange') {
+    raiseHistoryId(message.detail.id)
     try {
       if (session) session.upsert(message.detail)
     } catch (cause) {
@@ -340,6 +351,7 @@ function resolvePreload(): string {
 app.whenReady().then(() => {
   try {
     session = createSession()
+    nextHistoryId = session.maxId() + 1
     console.log(`[webproxy] session ${session.filePath}`)
   } catch (cause) {
     error = cause instanceof Error ? cause.message : '履歴を開けませんでした'
@@ -390,6 +402,42 @@ ipcMain.handle('history:clear', () => {
   session?.clear()
   passive.clear()
   broadcast({ type: 'history-clear' })
+})
+ipcMain.handle('history:open', async () => {
+  const parent = BrowserWindow.getFocusedWindow() ?? mainWindow
+  const options = {
+    title: 'Open proxy log',
+    filters: [
+      { name: 'Proxy log', extensions: ['json', 'sqlite', 'sqlite3', 'db'] },
+      { name: 'JSON', extensions: ['json'] },
+      { name: 'SQLite', extensions: ['sqlite', 'sqlite3', 'db'] },
+    ],
+    properties: ['openFile'] as Array<'openFile'>,
+  }
+  const chosen = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
+  const filePath = chosen.filePaths[0]
+  if (chosen.canceled || !filePath) return null
+  if (!session) throw new Error('履歴を開けません')
+  const items = await readProxyLog(filePath)
+  if (session.count() > 0) {
+    const box = {
+      type: 'warning' as const,
+      buttons: ['キャンセル', '置き換える'],
+      defaultId: 0,
+      cancelId: 0,
+      message: '今の履歴を、開いたログで置き換えます。',
+      detail: '保存していない通信は消えます。',
+    }
+    const choice = parent ? await dialog.showMessageBox(parent, box) : await dialog.showMessageBox(box)
+    if (choice.response !== 1) return null
+  }
+  session.replace(items)
+  for (const item of items) raiseHistoryId(item.id)
+  publishHistoryId()
+  broadcast({ type: 'history-clear' })
+  passive.clear()
+  if (saved.passiveScan) passive.setEnabled(true)
+  return filePath
 })
 ipcMain.handle('history:save', async () => {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-')

@@ -1,4 +1,4 @@
-import { chmodSync, createWriteStream, type WriteStream } from 'node:fs'
+import { chmodSync, createWriteStream, readFileSync, type WriteStream } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { extname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -15,6 +15,16 @@ export function proxyLogFormat(filePath: string): 'json' | 'sqlite' {
   const ext = extname(filePath).toLowerCase()
   if (ext === '.sqlite' || ext === '.sqlite3' || ext === '.db') return 'sqlite'
   return 'json'
+}
+
+export async function readProxyLog(filePath: string): Promise<ExchangeDetail[]> {
+  try {
+    return proxyLogFormat(filePath) === 'sqlite' ? await readSqliteLog(filePath) : readJsonLog(filePath)
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new Error('ログの形式が正しくありません')
+    if (error instanceof Error && error.message === 'ログの形式が正しくありません') throw error
+    throw new Error('ログを読めませんでした')
+  }
 }
 
 export async function writeProxyLog(filePath: string, items: Iterable<ExchangeDetail>, savedAt: string): Promise<void> {
@@ -125,6 +135,78 @@ async function writeJsonLog(filePath: string, items: Iterable<ExchangeDetail>, s
     await rm(filePath, { force: true })
     throw error
   }
+}
+
+function readJsonLog(filePath: string): ExchangeDetail[] {
+  const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<ProxyLogDocument>
+  if (parsed.kind !== 'webproxy-log' || parsed.version !== 1 || !Array.isArray(parsed.items)) throw new Error('ログの形式が正しくありません')
+  return parsed.items.map((item) => logItem(item))
+}
+
+async function readSqliteLog(filePath: string): Promise<ExchangeDetail[]> {
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(filePath, { readOnly: true })
+  try {
+    const metaRows = db.prepare('SELECT key, value FROM meta').all() as Array<{ key: string; value: string }>
+    const meta = new Map(metaRows.map((row) => [row.key, row.value]))
+    if (meta.get('kind') !== 'webproxy-log' || meta.get('version') !== '1') throw new Error('ログの形式が正しくありません')
+    const rows = db.prepare(`
+      SELECT id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only
+      FROM exchanges
+      ORDER BY position ASC
+    `).all()
+    return rows.map((row) => logItem(sqliteItem(row)))
+  } finally {
+    db.close()
+  }
+}
+
+function sqliteItem(value: unknown): unknown {
+  const row = value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  return {
+    id: row.id,
+    source: row.source,
+    method: row.method,
+    url: row.url,
+    status: row.status,
+    length: row.length,
+    durationMs: row.duration_ms,
+    protocol: row.protocol,
+    error: row.error,
+    requestText: row.request_text,
+    responseText: row.response_text,
+    readOnly: row.read_only === 1,
+  }
+}
+
+function logItem(value: unknown): ExchangeDetail {
+  if (!value || typeof value !== 'object') throw new Error('ログの形式が正しくありません')
+  const row = value as Record<string, unknown>
+  const id = row.id
+  if (typeof id !== 'number' || !Number.isInteger(id) || id < 1) throw new Error('ログの形式が正しくありません')
+  if (typeof row.method !== 'string' || typeof row.url !== 'string' || typeof row.protocol !== 'string') throw new Error('ログの形式が正しくありません')
+  if (typeof row.requestText !== 'string' || typeof row.responseText !== 'string') throw new Error('ログの形式が正しくありません')
+  const source = row.source === 'repeater' || row.source === 'intruder' || row.source === 'race' ? row.source : 'proxy'
+  return {
+    id,
+    source,
+    method: row.method,
+    url: row.url,
+    status: optionalInt(row.status),
+    length: optionalInt(row.length),
+    durationMs: optionalInt(row.durationMs),
+    protocol: row.protocol,
+    error: row.error === null || row.error === undefined ? null : typeof row.error === 'string' ? row.error : null,
+    requestText: row.requestText,
+    responseText: row.responseText,
+    readOnly: row.readOnly === true,
+  }
+}
+
+function optionalInt(value: unknown): number | null {
+  if (value === null || value === undefined) return null
+  if (typeof value !== 'number' || !Number.isInteger(value)) throw new Error('ログの形式が正しくありません')
+  return value
 }
 
 function writeChunk(stream: WriteStream, chunk: string): Promise<void> {

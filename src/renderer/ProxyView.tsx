@@ -210,6 +210,31 @@ export function ProxyView(props: {
     setMenu({ x: event.clientX, y: event.clientY, item })
   }
 
+  useEffect(() => {
+    const api = window.webproxy
+    if (!api) return
+    return api.onEvent((event) => {
+      if (event.type !== 'history-clear') return
+      setSelectedId(null)
+      setOpenDetail(null)
+      setHits(new Map())
+    })
+  }, [])
+
+  async function openLog() {
+    setMenu(null)
+    setSaving(true)
+    setSaveNote(null)
+    try {
+      const path = await window.webproxy?.openLog()
+      if (path) setSaveNote(path)
+    } catch (error) {
+      setSaveNote(error instanceof Error ? error.message : 'ログを開けませんでした')
+    } finally {
+      setSaving(false)
+    }
+  }
+
   async function saveLog() {
     setMenu(null)
     setSaving(true)
@@ -357,6 +382,7 @@ export function ProxyView(props: {
               setMenu(null)
               void copyPart(id, part)
             }}
+            onOpenLog={() => void openLog()}
             onSaveLog={() => void saveLog()}
             saving={saving}
             onClearHistory={() => {
@@ -464,6 +490,7 @@ function HistoryMenu(props: {
   onSendToRace: () => void
   onCopyUrl: () => void
   onCopyPart: (part: 'request' | 'response' | 'both') => void
+  onOpenLog: () => void
   onSaveLog: () => void
   saving: boolean
   onClearHistory: () => void
@@ -521,6 +548,9 @@ function HistoryMenu(props: {
       </button>
       <button type="button" role="menuitem" disabled={!props.menu.item} onClick={() => props.onCopyPart('both')}>
         Copy request & response
+      </button>
+      <button type="button" role="menuitem" disabled={props.saving} onClick={props.onOpenLog}>
+        Open log
       </button>
       <button type="button" role="menuitem" disabled={!props.canClear || props.saving} onClick={props.onSaveLog}>
         Save log

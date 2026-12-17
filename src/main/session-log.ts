@@ -11,6 +11,9 @@ export type SessionLog = {
   addWebSocket(exchangeId: number, message: WebSocketFrame): WebSocketLog | null
   webSocketMessages(exchangeId: number): WebSocketLog[]
   clear(): void
+  replace(items: ExchangeDetail[]): void
+  count(): number
+  maxId(): number
   summaries(): HistorySummary[]
   search(text: string): HistoryHit[]
   get(id: number): ExchangeDetail | null
@@ -97,6 +100,8 @@ export function openSessionLog(filePath: string): SessionLog {
   `)
   const clearStmt = db.prepare('DELETE FROM exchanges')
   const clearMessages = db.prepare('DELETE FROM websocket_messages')
+  const countStmt = db.prepare('SELECT COUNT(*) AS n FROM exchanges')
+  const maxStmt = db.prepare('SELECT MAX(id) AS max FROM exchanges')
   let closed = false
 
   return {
@@ -131,6 +136,24 @@ export function openSessionLog(filePath: string): SessionLog {
     clear() {
       clearStmt.run()
       clearMessages.run()
+    },
+    replace(items) {
+      db.exec('BEGIN')
+      try {
+        clearStmt.run()
+        clearMessages.run()
+        for (const detail of items) this.upsert(detail)
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+    },
+    count() {
+      return numberOrNull(asRow(countStmt.get()).n) ?? 0
+    },
+    maxId() {
+      return numberOrNull(asRow(maxStmt.get()).max) ?? 0
     },
     summaries() {
       return summaryStmt.all().map((row) => toSummary(asRow(row)))

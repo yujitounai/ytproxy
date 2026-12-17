@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
-import { proxyLogFormat, writeProxyLog } from '../src/main/log-file.js'
+import { proxyLogFormat, readProxyLog, writeProxyLog } from '../src/main/log-file.js'
 import type { ExchangeDetail } from '../src/shared/types.js'
 
 const dirs: string[] = []
@@ -99,5 +99,37 @@ describe('proxy log file', () => {
     db.close()
     expect(count.n).toBe(0)
     expect(saved.value).toBe('2026-12-01T01:00:00.000Z')
+  })
+
+  it('reads a saved JSON or sqlite log back into exchanges', async () => {
+    const older = {
+      ...sample(),
+      id: 3,
+      source: 'race' as const,
+      url: 'https://example.com/older',
+      status: 200,
+      length: 12,
+      durationMs: 40,
+      error: 'x',
+      responseText: 'HTTP/1.1 200 OK\n\n',
+      readOnly: false,
+    }
+    const json = join(scratch(), 'log.json')
+    const sqlite = join(scratch(), 'log.sqlite3')
+    await writeProxyLog(json, [sample(), older], '2026-12-01T00:00:00.000Z')
+    await writeProxyLog(sqlite, [sample(), older], '2026-12-01T00:00:00.000Z')
+    await expect(readProxyLog(json)).resolves.toEqual([sample(), older])
+    await expect(readProxyLog(sqlite)).resolves.toEqual([sample(), older])
+  })
+
+  it('rejects a file that is not a proxy log', async () => {
+    const dir = scratch()
+    const json = join(dir, 'nope.json')
+    const sqlite = join(dir, 'empty.sqlite3')
+    writeFileSync(json, JSON.stringify({ kind: 'webproxy-log', version: 2, items: [] }))
+    new DatabaseSync(sqlite).close()
+    await expect(readProxyLog(json)).rejects.toThrow('ログの形式が正しくありません')
+    await expect(readProxyLog(sqlite)).rejects.toThrow('ログを読めませんでした')
+    await expect(readProxyLog(join(dir, 'missing.json'))).rejects.toThrow('ログを読めませんでした')
   })
 })

@@ -102,4 +102,18 @@ describe('session log', () => {
     expect(session.summaries()).toEqual([])
     session.close()
   })
+
+  it('replaces the whole history and drops websocket frames', () => {
+    const session = openSessionLog(join(scratch(), 'session.sqlite3'))
+    session.upsert(item(1))
+    session.upsert(item(2, { protocol: 'WebSocket', status: 101 }))
+    session.addWebSocket(2, { direction: 'client', kind: 'text', text: 'hello', length: 5, truncated: false })
+    session.replace([item(9, { source: 'race' })])
+    expect(session.count()).toBe(1)
+    expect(session.maxId()).toBe(9)
+    expect(session.get(1)).toBeNull()
+    expect(session.get(9)?.source).toBe('race')
+    expect(session.webSocketMessages(2)).toEqual([])
+    session.close()
+  })
 })

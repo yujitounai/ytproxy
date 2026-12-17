@@ -30,11 +30,14 @@ export function TargetView() {
     let epoch = 0
     const unsub = api.onEvent((event) => {
       if (event.type === 'history-clear') {
-        epoch += 1
+        const ticket = ++epoch
         cache.current.clear()
         setHistory([])
         setSelected(null)
         setDetail(null)
+        void api.getHistory().then((items) => {
+          if (ticket === epoch) setHistory((current) => mergeSummaries(items, current))
+        })
       }
       if (event.type === 'exchange') {
         cache.current.delete(event.summary.id)
@@ -45,7 +48,10 @@ export function TargetView() {
     void api.getHistory().then((items) => {
       if (ticket === epoch) setHistory((current) => mergeSummaries(items, current))
     })
-    return unsub
+    return () => {
+      epoch += 1
+      unsub()
+    }
   }, [])
 
   const groups = useMemo(() => groupHistoryByOrigin(history), [history])

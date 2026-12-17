@@ -11,6 +11,7 @@ const api = {
   webSocketMessages: (id: number): Promise<WebSocketLog[]> => ipcRenderer.invoke('history:websocket', id),
   clearHistory: (): Promise<void> => ipcRenderer.invoke('history:clear'),
   saveLog: (): Promise<string | null> => ipcRenderer.invoke('history:save'),
+  openLog: (): Promise<string | null> => ipcRenderer.invoke('history:open'),
   getIntercepts: (): Promise<InterceptItem[]> => ipcRenderer.invoke('intercepts:get'),
   getTabs: (): Promise<BrowserTab[]> => ipcRenderer.invoke('browser:tabs'),
   applySettings: (settings: ProxySettings & { toolsOnly?: boolean }): Promise<AppState> => ipcRenderer.invoke('settings:apply', settings),

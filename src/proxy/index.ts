@@ -11,7 +11,7 @@ type ParentPort = {
 }
 
 type Inbound =
-  | { type: 'start'; host?: string; port?: number; ca: CertificateAuthority; rejectUnauthorized?: boolean }
+  | { type: 'start'; host?: string; port?: number; ca: CertificateAuthority; rejectUnauthorized?: boolean; startId?: number }
   | { type: 'rebind'; host: string; port: number; rejectUnauthorized: boolean }
   | { type: 'intercept'; requests: boolean; responses: boolean }
   | { type: 'tools'; scope: ScopeSettings; rules: MatchReplaceRule[] }
@@ -20,6 +20,7 @@ type Inbound =
   | { type: 'repeat'; token: number; url: string; requestText: string; source?: 'repeater' | 'intruder' }
   | { type: 'group-send'; token: number; mode: SendGroupMode; items: SendGroupItem[] }
   | { type: 'close' }
+  | { type: 'advance-id'; next: number }
 
 const parent = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort
 let proxy: ProxyController | null = null
@@ -34,8 +35,15 @@ parent?.on('message', (event) => {
 
 async function handle(message: Inbound): Promise<void> {
   try {
+    if (message.type === 'advance-id') {
+      if (Number.isInteger(message.next) && message.next > carriedId) carriedId = message.next
+      proxy?.advanceId(message.next)
+      return
+    }
     if (message.type === 'start') {
       ca = message.ca
+      const startId = message.startId
+      if (typeof startId === 'number' && Number.isInteger(startId) && startId > carriedId) carriedId = startId
       await bind(
         {
           host: message.host ?? '127.0.0.1',
