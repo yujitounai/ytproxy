@@ -92,10 +92,10 @@ export type PassiveFinding = {
 }
 
 export type ProxyEvent =
-  | { type: 'exchange'; detail: ExchangeDetail }
+  | { type: 'exchange'; detail: ExchangeDetail; generation?: number }
   | { type: 'intercept'; item: InterceptItem }
   | { type: 'intercept-cancel'; id: number; direction: 'request' | 'response' }
-  | { type: 'websocket'; exchangeId: number; message: WebSocketFrame }
+  | { type: 'websocket'; exchangeId: number; message: WebSocketFrame; generation?: number }
 
 export type InterceptSettings = {
   requests: boolean

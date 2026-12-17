@@ -5,6 +5,7 @@ import type { MatchReplaceRule } from '../shared/match-replace.js'
 import { urlInScope, type ScopeSettings } from '../shared/scope.js'
 import type { ExchangeDetail, InterceptItem, InterceptSettings, ProxyEvent, RepeatResult } from '../shared/types.js'
 import { hostSecureContext, type CertificateAuthority, createCertificateAuthority } from './certs.js'
+import { createHistoryGeneration } from './history-generation.js'
 import { serveHttp2 } from './h2.js'
 import {
   decodeForDisplay,
@@ -39,6 +40,7 @@ export type ProxyController = {
   /** 次に払い出される ID。待受を作り直したときに ID を引き継ぐために使う。 */
   nextId(): number
   advanceId(atLeast: number): void
+  retireHistory(generation: number): void
   caCertPem: string
   setIntercept(settings: InterceptSettings): void
   setTools(tools: { scope: ScopeSettings; rules: MatchReplaceRule[] }): void
@@ -56,6 +58,7 @@ export async function startProxy(options: {
   rejectUnauthorized?: boolean
   ca?: CertificateAuthority
   startId?: number
+  historyGeneration?: number
 } = {}): Promise<ProxyController> {
   const ca = options.ca ?? createCertificateAuthority()
   const host = options.host ?? '127.0.0.1'
@@ -65,6 +68,12 @@ export async function startProxy(options: {
   const holders = new Map<string, (decision: { action: 'forward' | 'drop'; text?: string }) => void>()
   const sockets = new Set<net.Socket>()
   let next = Math.max(1, Math.floor(options.startId ?? 1))
+  const history = createHistoryGeneration(options.historyGeneration ?? 1)
+  const allocateId = () => {
+    const id = next++
+    history.note(id)
+    return id
+  }
   let intercept: InterceptSettings = { requests: false, responses: false }
   let scope: ScopeSettings = { enabled: false, rules: [] }
   let rules: MatchReplaceRule[] = []
@@ -74,13 +83,14 @@ export async function startProxy(options: {
   const WS_COUNT_KEEP = 2000
 
   const emit = (event: ProxyEvent) => {
-    for (const listener of listeners) listener(event)
+    const stamped = stampHistory(event, history)
+    for (const listener of listeners) listener(stamped)
   }
   const hooks = (): ProxyHooks => ({
     settings: () => intercept,
     inScope: (url) => urlInScope(url, scope),
     rules: () => rules,
-    nextId: () => next++,
+    nextId: allocateId,
     emit: (detail) => emit({ type: 'exchange', detail }),
     socketMessage(exchangeId, message) {
       const count = wsCounts.get(exchangeId) ?? 0
@@ -200,7 +210,7 @@ export async function startProxy(options: {
       socket.end(writeSimpleResponse(400, 'Bad Request', error instanceof Error ? error.message : 'bad connect target'))
       return
     }
-    const id = next++
+    const id = allocateId()
     const started = Date.now()
     const url = `https://${target.host}${target.port === 443 ? '' : `:${target.port}`}/`
     let upstream: tls.TLSSocket
@@ -257,6 +267,9 @@ export async function startProxy(options: {
     advanceId(atLeast) {
       if (Number.isInteger(atLeast) && atLeast > next) next = atLeast
     },
+    retireHistory(generation) {
+      history.retire(generation)
+    },
     caCertPem: ca.certPem,
     setIntercept(settings) {
       intercept = { ...settings }
@@ -292,10 +305,10 @@ export async function startProxy(options: {
           durationMs: 0,
         })
       }
-      return repeatRequest(input, { rejectUnauthorized, nextId: () => next++, emit })
+      return repeatRequest(input, { rejectUnauthorized, nextId: allocateId, emit })
     },
     sendGroup(input) {
-      return runSendGroup(input, { rejectUnauthorized, nextId: () => next++, emit })
+      return runSendGroup(input, { rejectUnauthorized, nextId: allocateId, emit })
     },
     on(listener) {
       listeners.add(listener)
@@ -497,6 +510,12 @@ function fieldsFrom(headers: IncomingHttpHeaders) {
     for (const item of values) fields.push({ name, value: String(item) })
   }
   return fields
+}
+
+function stampHistory(event: ProxyEvent, history: ReturnType<typeof createHistoryGeneration>): ProxyEvent {
+  if (event.type === 'exchange') return { ...event, generation: history.of(event.detail.id) }
+  if (event.type === 'websocket') return { ...event, generation: history.of(event.exchangeId) }
+  return event
 }
 
 function exchangeError(

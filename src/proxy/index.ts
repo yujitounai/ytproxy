@@ -11,7 +11,7 @@ type ParentPort = {
 }
 
 type Inbound =
-  | { type: 'start'; host?: string; port?: number; ca: CertificateAuthority; rejectUnauthorized?: boolean; startId?: number }
+  | { type: 'start'; host?: string; port?: number; ca: CertificateAuthority; rejectUnauthorized?: boolean; startId?: number; historyGeneration?: number }
   | { type: 'rebind'; host: string; port: number; rejectUnauthorized: boolean }
   | { type: 'intercept'; requests: boolean; responses: boolean }
   | { type: 'tools'; scope: ScopeSettings; rules: MatchReplaceRule[] }
@@ -21,11 +21,13 @@ type Inbound =
   | { type: 'group-send'; token: number; mode: SendGroupMode; items: SendGroupItem[] }
   | { type: 'close' }
   | { type: 'advance-id'; next: number }
+  | { type: 'retire-history'; generation: number }
 
 const parent = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort
 let proxy: ProxyController | null = null
 let ca: CertificateAuthority | null = null
 let carriedId = 1
+let carriedGeneration = 1
 let current = { host: '127.0.0.1', port: 8080, rejectUnauthorized: true }
 
 parent?.on('message', (event) => {
@@ -40,10 +42,17 @@ async function handle(message: Inbound): Promise<void> {
       proxy?.advanceId(message.next)
       return
     }
+    if (message.type === 'retire-history') {
+      if (Number.isInteger(message.generation) && message.generation > carriedGeneration) carriedGeneration = message.generation
+      proxy?.retireHistory(carriedGeneration)
+      return
+    }
     if (message.type === 'start') {
       ca = message.ca
       const startId = message.startId
       if (typeof startId === 'number' && Number.isInteger(startId) && startId > carriedId) carriedId = startId
+      const generation = message.historyGeneration
+      if (typeof generation === 'number' && Number.isInteger(generation) && generation > carriedGeneration) carriedGeneration = generation
       await bind(
         {
           host: message.host ?? '127.0.0.1',
@@ -113,13 +122,13 @@ async function bind(next: { host: string; port: number; rejectUnauthorized: bool
     proxy = null
   }
   try {
-    proxy = await startProxy({ ...next, ca, startId: carriedId })
+    proxy = await startProxy({ ...next, ca, startId: carriedId, historyGeneration: carriedGeneration })
     proxy.on((event) => parent?.postMessage(event))
     current = next
     parent?.postMessage({ type: 'ready', port: proxy.port, host: next.host, restored: false })
   } catch (error) {
     if (!restore) throw error
-    proxy = await startProxy({ ...current, ca, startId: carriedId })
+    proxy = await startProxy({ ...current, ca, startId: carriedId, historyGeneration: carriedGeneration })
     proxy.on((event) => parent?.postMessage(event))
     const detail = error instanceof Error ? error.message : 'bind failed'
     parent?.postMessage({

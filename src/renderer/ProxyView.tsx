@@ -227,7 +227,7 @@ export function ProxyView(props: {
     setSaveNote(null)
     try {
       const path = await window.webproxy?.openLog()
-      if (path) setSaveNote(path)
+      if (path) setSaveNote(`開きました: ${path}`)
     } catch (error) {
       setSaveNote(error instanceof Error ? error.message : 'ログを開けませんでした')
     } finally {
@@ -241,7 +241,7 @@ export function ProxyView(props: {
     setSaveNote(null)
     try {
       const path = await window.webproxy?.saveLog()
-      if (path) setSaveNote(path)
+      if (path) setSaveNote(`保存しました: ${path}`)
     } catch (error) {
       setSaveNote(error instanceof Error ? error.message : '保存に失敗しました')
     } finally {
@@ -290,7 +290,7 @@ export function ProxyView(props: {
         </div>
         {saveNote ? (
           <p className="note save-note" title={saveNote}>
-            {saveNote.startsWith('/') ? `保存しました: ${saveNote}` : saveNote}
+            {saveNote}
           </p>
         ) : null}
         <div className="table-wrap" ref={wrapRef} onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)} onContextMenu={openMenu}>

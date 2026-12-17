@@ -12,6 +12,7 @@ import { urlInScope } from '../shared/scope.js'
 import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
 import type { SendGroupResponse } from '../shared/group-send.js'
 import { prepareGroup, type SendGroupMode } from '../shared/group-send.js'
+import { belongsToHistory } from '../proxy/history-generation.js'
 import { historySummary, type AppState, type BrowserCommand, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent, type WebSocketLog } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -35,6 +36,7 @@ let intercept: InterceptSettings = { requests: false, responses: false }
 let error: string | null = null
 let session: SessionLog | null = null
 let nextHistoryId = 1
+let historyGeneration = 1
 let settingsPath = ''
 let saved: ProxySettings = { ...DEFAULT_SETTINGS }
 let liveHost = saved.host
@@ -166,7 +168,13 @@ async function boot(): Promise<void> {
     ca,
     rejectUnauthorized: saved.verifyUpstream,
     startId: nextHistoryId,
+    historyGeneration,
   })
+}
+
+function retireHistory(): void {
+  historyGeneration += 1
+  child?.postMessage({ type: 'retire-history', generation: historyGeneration })
 }
 
 function raiseHistoryId(id: number): void {
@@ -246,6 +254,7 @@ function onChild(message: ChildMessage): void {
   }
   if (message.type === 'exchange') {
     raiseHistoryId(message.detail.id)
+    if (!belongsToHistory(message.generation, historyGeneration)) return
     try {
       if (session) session.upsert(message.detail)
     } catch (cause) {
@@ -261,6 +270,7 @@ function onChild(message: ChildMessage): void {
     return
   }
   if (message.type === 'websocket') {
+    if (!belongsToHistory(message.generation, historyGeneration)) return
     let stored: WebSocketLog | null = null
     try {
       stored = session?.addWebSocket(message.exchangeId, message.message) ?? null
@@ -399,6 +409,7 @@ ipcMain.handle('history:websocket', (_event, id: unknown) => {
   return session?.webSocketMessages(id) ?? []
 })
 ipcMain.handle('history:clear', () => {
+  retireHistory()
   session?.clear()
   passive.clear()
   broadcast({ type: 'history-clear' })
@@ -431,6 +442,7 @@ ipcMain.handle('history:open', async () => {
     const choice = parent ? await dialog.showMessageBox(parent, box) : await dialog.showMessageBox(box)
     if (choice.response !== 1) return null
   }
+  retireHistory()
   session.replace(items)
   for (const item of items) raiseHistoryId(item.id)
   publishHistoryId()

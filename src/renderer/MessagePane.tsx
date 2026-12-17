@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { hexText, prettyText } from './format'
 import { FIND_MATCH_LIMIT, findTextMatches } from './text-find'
 
@@ -34,11 +34,19 @@ export function MessagePane(props: {
     setActive(0)
   }, [props.resetKey])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!searching) return
     const root = editing ? backRef.current : viewRef.current
-    const mark = root?.querySelector<HTMLElement>(`mark[data-find="${safeActive}"]`)
-    if (!mark || !root) return
+    if (!root) return
+    const mark = root.querySelector<HTMLElement>(`mark[data-find="${safeActive}"]`)
+    // 一致が無いと背景のスクロールが先頭に戻る。入力欄の位置へ戻して、見えている文字と編集位置を揃える。
+    if (!mark) {
+      const area = areaRef.current
+      if (!editing || !area) return
+      root.scrollTop = area.scrollTop
+      root.scrollLeft = area.scrollLeft
+      return
+    }
     const markRect = mark.getBoundingClientRect()
     const rootRect = root.getBoundingClientRect()
     root.scrollTop += markRect.top - rootRect.top - root.clientHeight / 3
