@@ -8,7 +8,7 @@
 
 配布アプリを起動すると、ターミナルから `ytproxy` を使えます。CLI はアプリに同梱され、Node.js はアプリ本体を使うので別途インストールしません。アプリ内の起動口は `Contents/MacOS/ytproxy-cli` で、Windows では exe の隣の `ytproxy.cmd` です。起動のたびに `ytproxy` の参照先を更新します。`/usr/local/bin` と Homebrew の bin に置けないときは、`~/bin` を作り、`~/.zprofile` と `~/.zshrc` にそのディレクトリを足します。Windows ではユーザーの Path に足します。新しいターミナルから有効です。
 リポジトリで使うときは Node.js 24 以上で `npm run build:cli` を実行し、`./bin/ytproxy.js` を呼びます。Electron の起動と常駐サービスは不要です。`log` はファイルを読むだけで、ネットワークへは出ません。`send` は指定した URL へ 1 件送り、その結果をログへ足します。
-エージェントからは次のように実行します。
+引数、JSON、終了コードの一覧は [docs/cli.md](docs/cli.md) です。エージェントからは次のように実行します。
 
 ```sh
 ytproxy --version
@@ -21,7 +21,7 @@ ytproxy --version
 ./bin/ytproxy.js send --url http://127.0.0.1:8080/ --request request.txt --log agent.json --scope scope.json
 ```
 
-- GUI の Save log で保存した JSON と SQLite（.sqlite、.sqlite3、.db）を読み取ります。GUI の Open log と CLI は全件をメモリに読み込むため、読み込み上限は 64 MiB です。ページ指定は出力量を制限します。
+- GUI の Save log で保存した JSON と SQLite（.sqlite、.sqlite3、.db）を読み取ります。Open log は `.jsonl` も開けます。中身が Save log と同じ JSON ならそのまま、1 行 1 件の JSONL なら各行を 1 件の通信として読みます。GUI の Open log と CLI は全件をメモリに読み込むため、読み込み上限は 64 MiB です。ページ指定は出力量を制限します。
 - 標準出力は常に JSON 1 行です。`--json` は省略できます。Node.js の警告は標準エラーに出る場合があります。
 - 成功時は `{"ok":true,"data":...}`、失敗時は `{"ok":false,"error":{"code":"...","message":"..."}}` を返します。終了コードは成功が 0、読み込み失敗などが 1、引数エラーが 2、ファイルまたは履歴が見つからない場合が 3 です。接続失敗でログへ残した場合は、終了コード 1 の `data` にその記録も入ります。
 - `list` は保存順の配列と `meta`（total、offset、limit、hasMore）を返します。offset は 0 始まり、limit は既定 20、最大 500 です。total は絞り込み後の件数です。`show` はファイル内の ID を指定します。
@@ -45,7 +45,7 @@ ytproxy --version
 
 - HTTP/1.1 と HTTP/2 の中継。上流が ALPN で選んだプロトコルだけを、クライアント側にも使います。HTTP/1 と HTTP/2 の変換はしません。
 - HTTP history。通信はテンポラリの SQLite に新しい順で残し、件数の上限はありません。メソッド、ステータス、拡張子、MIME、本文の検索で絞り込めます。同じ通信の更新は 1 件にまとまります。終了するとファイルごと消えます。
-- 履歴の右クリック。Send to Repeater、Send to Intruder、Send to Race、Copy URL、リクエストとレスポンスのコピー、Open log、Save log、Clear history があります。Save log は JSON です。拡張子が `.sqlite`、`.sqlite3`、`.db` のときは SQLite です。Open log は、そのファイルを今の履歴として開き直します。履歴が残っているときは、置き換える前に確認します。パッシブスキャンがオンなら、開いた通信も見ます。WebSocket の保存ログに入るのは握手の HTTP です。Settings では、履歴のリクエストとレスポンスを上下に並べて同時に表示できます。
+- 履歴の右クリック。Send to Repeater、Send to Intruder、Send to Race、Copy URL、リクエストとレスポンスのコピー、Open log、Save log、Clear history があります。Save log は JSON です。拡張子が `.sqlite`、`.sqlite3`、`.db` のときは SQLite です。Open log は、そのファイルを今の履歴として開き直します。拡張子 `.jsonl` も選べます。履歴が残っているときは、置き換える前に確認します。パッシブスキャンがオンなら、開いた通信も見ます。WebSocket の保存ログに入るのは握手の HTTP です。Settings では、履歴のリクエストとレスポンスを上下に並べて同時に表示できます。境目をドラッグすると高さを変えられます。
 - Scope。ホストとパスの正規表現で対象を決め、履歴の表示、Intercept、Intruder の送信先、CLI の `send` に使います。GUI の Repeater は Scope を見ません。
 - Match & Replace。リクエストとレスポンスのヘッダや本文を、Intercept の前に正規表現で置換します。Intercept がオフでも動きます。
 - Intercept。リクエストとレスポンスを別々に止め、Forward または Drop できます。止まっているものをまとめて流す Forward all があります。初期状態はオフです。

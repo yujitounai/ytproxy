@@ -95,8 +95,20 @@ tr.selected { background: #2d2418; }
 }
 .find-editor.searching textarea::selection { background: rgba(208, 138, 58, 0.45); }
 .message-pair { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.message-half { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.message-half { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .message-half h3 { margin: 0; padding: 0 12px; font-size: 12px; font-weight: 600; color: #aaa; }
+.message-split {
+  flex: none;
+  height: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #2c2c2c;
+  cursor: row-resize;
+  touch-action: none;
+}
+.message-split:hover, .message-split:focus-visible { background: #c9842a; }
 .message-half .message { padding-top: 4px; }
 .segmented { display: flex; gap: 4px; }
 textarea, pre {

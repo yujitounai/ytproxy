@@ -107,6 +107,7 @@ describe('proxy log file', () => {
       id: 3,
       source: 'race' as const,
       url: 'https://example.com/older',
+      requestText: 'GET /older HTTP/1.1\nHost: example.com\n\n',
       status: 200,
       length: 12,
       durationMs: 40,
@@ -120,6 +121,31 @@ describe('proxy log file', () => {
     await writeProxyLog(sqlite, [sample(), older], '2026-12-01T00:00:00.000Z')
     await expect(readProxyLog(json)).resolves.toEqual([sample(), older])
     await expect(readProxyLog(sqlite)).resolves.toEqual([sample(), older])
+  })
+
+  it('restores a query string that was only on the request line', async () => {
+    const file = join(scratch(), 'calendar.json')
+    const item = {
+      ...sample(),
+      url: 'http://127.0.0.1:18090/',
+      protocol: 'HTTP/1.1',
+      requestText: 'GET /?plugin=calendar2&file=CalendarSecret&date=202612 HTTP/1.1\nHost: 127.0.0.1:18090\n\n',
+    }
+    await writeProxyLog(file, [item], '2026-12-17T04:11:30.992Z')
+    const [read] = await readProxyLog(file)
+    expect(read?.url).toBe('http://127.0.0.1:18090/?plugin=calendar2&file=CalendarSecret&date=202612')
+  })
+
+  it('reads a JSON Lines log and a JSON document saved with a jsonl name', async () => {
+    const dir = scratch()
+    const lines = join(dir, 'agent.jsonl')
+    const document = join(dir, 'saved.jsonl')
+    const first = sample()
+    const second = { ...sample(), id: 8, url: 'https://example.com/next', requestText: 'GET /next HTTP/1.1\nHost: example.com\n\n' }
+    writeFileSync(lines, `${JSON.stringify(first)}\n${JSON.stringify({ ok: true, data: second })}\n`)
+    await writeProxyLog(document, [first], '2026-12-17T00:00:00.000Z')
+    await expect(readProxyLog(lines)).resolves.toEqual([first, second])
+    await expect(readProxyLog(document)).resolves.toEqual([first])
   })
 
   it('rejects a file that is not a proxy log', async () => {

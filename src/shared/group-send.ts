@@ -1,3 +1,5 @@
+import { requestUrl } from './request-url.js'
+
 export const SEND_GROUP_LIMIT = 20
 
 export type SendGroupMode = 'separate' | 'single' | 'single-packet'
@@ -73,7 +75,7 @@ function planItem(item: SendGroupItem): { ok: true; item: GroupPlanItem } | { ok
   return {
     ok: true,
     item: {
-      url: target.toString(),
+      url: requestUrl(target, item.requestText),
       requestText: item.requestText,
       method: line.slice(0, first),
       host: target.hostname,

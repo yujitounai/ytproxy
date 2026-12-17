@@ -463,8 +463,8 @@ ipcMain.handle('history:open', async () => {
   const options = {
     title: 'Open proxy log',
     filters: [
-      { name: 'Proxy log', extensions: ['json', 'sqlite', 'sqlite3', 'db'] },
-      { name: 'JSON', extensions: ['json'] },
+      { name: 'Proxy log', extensions: ['json', 'jsonl', 'sqlite', 'sqlite3', 'db'] },
+      { name: 'JSON', extensions: ['json', 'jsonl'] },
       { name: 'SQLite', extensions: ['sqlite', 'sqlite3', 'db'] },
     ],
     properties: ['openFile'] as Array<'openFile'>,

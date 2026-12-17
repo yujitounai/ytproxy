@@ -2,6 +2,7 @@ import { chmodSync, createWriteStream, readFileSync, statSync, type WriteStream 
 import { rm } from 'node:fs/promises'
 import { extname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { requestUrl } from '../shared/request-url.js'
 import type { ExchangeDetail } from '../shared/types.js'
 
 export const LOG_FILE_LIMIT = 64 * 1024 * 1024
@@ -149,9 +150,44 @@ async function writeJsonLog(filePath: string, items: Iterable<ExchangeDetail>, s
 }
 
 function readJsonLog(filePath: string): LogData {
-  const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<ProxyLogDocument>
+  const text = readFileSync(filePath, 'utf8')
+  if (extname(filePath).toLowerCase() !== '.jsonl') return readJsonDocument(text)
+  try {
+    return readJsonDocument(text)
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && error.message === 'ログの形式が正しくありません')) return readJsonLines(text)
+    throw error
+  }
+}
+
+function readJsonDocument(text: string): LogData {
+  const parsed = JSON.parse(text) as Partial<ProxyLogDocument>
   if (parsed.kind !== 'webproxy-log' || parsed.version !== 1 || !Array.isArray(parsed.items)) throw new Error('ログの形式が正しくありません')
   return { savedAt: logDate(parsed.savedAt), items: parsed.items.map(logItem) }
+}
+
+function readJsonLines(text: string): LogData {
+  const items: ExchangeDetail[] = []
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() === '') continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(line)
+    } catch {
+      throw new Error('ログの形式が正しくありません')
+    }
+    items.push(logItem(jsonlItem(parsed)))
+  }
+  if (items.length === 0) throw new Error('ログの形式が正しくありません')
+  return { savedAt: null, items }
+}
+
+function jsonlItem(value: unknown): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+  const data = (value as { data?: unknown }).data
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return value
+  const row = data as { requestText?: unknown }
+  return typeof row.requestText === 'string' ? data : value
 }
 
 function logDate(value: unknown): string | null {
@@ -204,11 +240,17 @@ function logItem(value: unknown): ExchangeDetail {
   if (typeof row.method !== 'string' || typeof row.url !== 'string' || typeof row.protocol !== 'string') throw new Error('ログの形式が正しくありません')
   if (typeof row.requestText !== 'string' || typeof row.responseText !== 'string') throw new Error('ログの形式が正しくありません')
   const source = row.source === 'repeater' || row.source === 'intruder' || row.source === 'race' ? row.source : 'proxy'
+  let url = row.url
+  try {
+    url = requestUrl(new URL(row.url), row.requestText)
+  } catch {
+    url = row.url
+  }
   return {
     id,
     source,
     method: row.method,
-    url: row.url,
+    url,
     status: optionalInt(row.status),
     length: optionalInt(row.length),
     durationMs: optionalInt(row.durationMs),

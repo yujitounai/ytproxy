@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { matchesSummary, type HistoryFilter } from '@shared/history-filter'
 import type { ScopeSettings } from '@shared/scope'
 import type { ExchangeDetail, HistoryHit, HistorySummary, InterceptItem, WebSocketLog } from '@shared/types'
@@ -454,16 +454,12 @@ export function ProxyView(props: {
             ) : null}
             {openDetail && openDetail.id === displayed.id ? (
               props.split ? (
-                <div className="message-pair">
-                  <section className="message-half">
-                    <h3>Request</h3>
-                    <MessagePane text={openDetail.requestText} readOnly={false} resetKey={`${openDetail.id}:request:${detailStamp}`} />
-                  </section>
-                  <section className="message-half">
-                    <h3>Response</h3>
-                    <MessagePane text={openDetail.responseText} readOnly={false} resetKey={`${openDetail.id}:response:${detailStamp}`} />
-                  </section>
-                </div>
+                <MessagePair
+                  request={openDetail.requestText}
+                  response={openDetail.responseText}
+                  requestKey={`${openDetail.id}:request:${detailStamp}`}
+                  responseKey={`${openDetail.id}:response:${detailStamp}`}
+                />
               ) : (
                 <MessagePane
                   text={side === 'request' ? openDetail.requestText : openDetail.responseText}
@@ -478,6 +474,107 @@ export function ProxyView(props: {
         ) : (
           <p className="empty-pane">履歴を選ぶと、ここにリクエストとレスポンスを表示します。</p>
         )}
+      </section>
+    </div>
+  )
+}
+
+const PANE_RATIO_KEY = 'webproxy.historyPaneRatio'
+const PANE_MIN = 0.15
+const PANE_MAX = 0.85
+
+function readPaneRatio(): number {
+  try {
+    const value = Number(localStorage.getItem(PANE_RATIO_KEY))
+    if (Number.isFinite(value) && value >= PANE_MIN && value <= PANE_MAX) return value
+  } catch {
+    // localStorage が使えないときは等分。
+  }
+  return 0.5
+}
+
+function clampPaneRatio(value: number): number {
+  return Math.min(PANE_MAX, Math.max(PANE_MIN, value))
+}
+
+function storePaneRatio(value: number): void {
+  try {
+    localStorage.setItem(PANE_RATIO_KEY, String(value))
+  } catch {
+    // 保存できなくても、今の画面では高さを変える。
+  }
+}
+
+function MessagePair(props: { request: string; response: string; requestKey: string; responseKey: string }) {
+  const pairRef = useRef<HTMLDivElement>(null)
+  const dragging = useRef(false)
+  const [ratio, setRatio] = useState(readPaneRatio)
+  const ratioRef = useRef(ratio)
+
+  function apply(next: number, store: boolean) {
+    const clamped = clampPaneRatio(next)
+    ratioRef.current = clamped
+    setRatio(clamped)
+    if (store) storePaneRatio(clamped)
+  }
+
+  function ratioFrom(clientY: number): number {
+    const rect = pairRef.current?.getBoundingClientRect()
+    if (!rect || rect.height <= 0) return ratioRef.current
+    return (clientY - rect.top) / rect.height
+  }
+
+  function onPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    event.preventDefault()
+    dragging.current = true
+    event.currentTarget.setPointerCapture(event.pointerId)
+    apply(ratioFrom(event.clientY), false)
+  }
+
+  function onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!dragging.current) return
+    apply(ratioFrom(event.clientY), false)
+  }
+
+  function finishDrag() {
+    if (!dragging.current) return
+    dragging.current = false
+    storePaneRatio(ratioRef.current)
+  }
+
+  function onKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+    event.preventDefault()
+    apply(ratioRef.current + (event.key === 'ArrowDown' ? 0.05 : -0.05), true)
+  }
+
+  const paneStyle = (grow: number) => ({ flexGrow: grow, flexShrink: 1, flexBasis: 0 })
+  return (
+    <div className="message-pair" ref={pairRef}>
+      <section className="message-half" style={paneStyle(ratio)}>
+        <h3>Request</h3>
+        <MessagePane text={props.request} readOnly={false} resetKey={props.requestKey} />
+      </section>
+      <div
+        className="message-split"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-valuemin={15}
+        aria-valuemax={85}
+        aria-valuenow={Math.round(ratio * 100)}
+        aria-label="リクエストとレスポンスの境目"
+        title="ドラッグして高さを変える"
+        tabIndex={0}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={finishDrag}
+        onLostPointerCapture={finishDrag}
+        onDoubleClick={() => apply(0.5, true)}
+        onKeyDown={onKeyDown}
+      />
+      <section className="message-half" style={paneStyle(1 - ratio)}>
+        <h3>Response</h3>
+        <MessagePane text={props.response} readOnly={false} resetKey={props.responseKey} />
       </section>
     </div>
   )

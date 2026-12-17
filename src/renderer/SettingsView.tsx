@@ -180,7 +180,7 @@ export function SettingsView(props: {
         <input type="checkbox" checked={props.state.historySplit} onChange={(event) => props.onHistorySplit(event.target.checked)} />
         リクエストとレスポンスを同時に表示
       </label>
-      <p className="note">オフのときはどちらか一方を選びます。オンにすると、履歴の右側で上下に並べます。</p>
+      <p className="note">オフのときはどちらか一方を選びます。オンにすると、履歴の右側で上下に並べます。境目をドラッグすると高さを変えられます。</p>
       <h2>Intercept</h2>
       <label className="check">
         <input

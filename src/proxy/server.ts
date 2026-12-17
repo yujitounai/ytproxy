@@ -2,6 +2,7 @@ import http2, { type IncomingHttpHeaders } from 'node:http2'
 import net from 'node:net'
 import tls from 'node:tls'
 import type { MatchReplaceRule } from '../shared/match-replace.js'
+import { requestUrl } from '../shared/request-url.js'
 import { urlInScope, type ScopeSettings } from '../shared/scope.js'
 import type { ExchangeDetail, InterceptItem, InterceptSettings, ProxyEvent, RepeatResult } from '../shared/types.js'
 import { hostSecureContext, type CertificateAuthority, createCertificateAuthority } from './certs.js'
@@ -371,7 +372,7 @@ async function repeatRequest(
     wire = repeatWireVersion(input.requestText)
   } catch (error) {
     const message = error instanceof Error ? error.message : 'リクエスト行が不正です'
-    context.emit({ type: 'exchange', detail: exchangeError(id, '', target.toString(), message, started, source, input.requestText) })
+    context.emit({ type: 'exchange', detail: exchangeError(id, '', requestUrl(target, input.requestText), message, started, source, input.requestText) })
     return { ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: Date.now() - started }
   }
   const secure = target.protocol === 'https:'
@@ -379,7 +380,7 @@ async function repeatRequest(
   const host = target.hostname
   if (!secure && wire === 'h2') {
     const message = '平文では HTTP/2 を送れません'
-    context.emit({ type: 'exchange', detail: exchangeError(id, requestMethod(input.requestText), target.toString(), message, started, source, input.requestText) })
+    context.emit({ type: 'exchange', detail: exchangeError(id, requestMethod(input.requestText), requestUrl(target, input.requestText), message, started, source, input.requestText) })
     return { ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: Date.now() - started }
   }
   try {
@@ -392,7 +393,7 @@ async function repeatRequest(
         id,
         source,
         method: requestMethod(input.requestText),
-        url: target.toString(),
+        url: requestUrl(target, input.requestText),
         status: outcome.status,
         length: outcome.length,
         durationMs: Date.now() - started,
@@ -415,7 +416,7 @@ async function repeatRequest(
     const message = error instanceof Error ? error.message : 'repeat failed'
     context.emit({
       type: 'exchange',
-      detail: exchangeError(id, requestMethod(input.requestText), target.toString(), message, started, source, input.requestText),
+      detail: exchangeError(id, requestMethod(input.requestText), requestUrl(target, input.requestText), message, started, source, input.requestText),
     })
     return { ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: Date.now() - started }
   }

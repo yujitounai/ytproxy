@@ -3,8 +3,15 @@ import zlib from 'node:zlib'
 import { describe, expect, it } from 'vitest'
 import { ByteQueue } from '../src/proxy/queue.js'
 import { decodeForDisplay, dropWebSocketExtensions, forwardHead, parseHead, readBody, requestBodyMode, responseBodyMode } from '../src/proxy/http.js'
+import { requestUrl } from '../src/shared/request-url.js'
 
 describe('HTTP messages', () => {
+  it('keeps the request query on the copyable URL', () => {
+    const base = new URL('http://127.0.0.1:18090/')
+    const text = 'GET /?plugin=calendar2&file=CalendarSecret&date=202612 HTTP/1.1\nHost: 127.0.0.1:18090\n\n'
+    expect(requestUrl(base, text)).toBe('http://127.0.0.1:18090/?plugin=calendar2&file=CalendarSecret&date=202612')
+  })
+
   it('keeps header order, case, and duplicates', () => {
     const head = Buffer.from('GET /a HTTP/1.1\r\nHost: example.test\r\nX-Dup: one\r\nX-MiXeD: Keep\r\nX-Dup: two\r\n')
     const parsed = parseHead(head)
