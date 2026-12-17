@@ -123,6 +123,7 @@ export type AppState = {
   passiveScan: boolean
   historySplit: boolean
   error: string | null
+  cliCommand: string | null
 }
 
 export type BrowserTab = {

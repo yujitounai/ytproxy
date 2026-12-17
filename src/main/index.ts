@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, utilityProcess, type UtilityProcess } from 'electron'
 import { loadCertificateAuthority } from './ca.js'
+import { addWindowsUserPath, installPackagedCli, readMacPathFiles } from './cli-command.js'
 import { readProxyLog, writeProxyLog } from './log-file.js'
 import { readSettings, writeSettings } from './settings-file.js'
 import { discardSession, openSessionLog, type SessionLog } from './session-log.js'
@@ -35,6 +36,7 @@ let mainWindow: BrowserWindow | null = null
 let port: number | null = null
 let intercept: InterceptSettings = { requests: false, responses: false }
 let error: string | null = null
+let cliCommand: string | null = null
 let session: SessionLog | null = null
 let nextHistoryId = 1
 let historyGeneration = 1
@@ -88,6 +90,7 @@ function state(): AppState {
     passiveScan: saved.passiveScan,
     historySplit: saved.historySplit,
     error,
+    cliCommand,
   }
 }
 
@@ -374,6 +377,24 @@ function deadSessionFile(name: string): boolean {
   }
 }
 
+function installCli(): void {
+  if (!app.isPackaged) return
+  try {
+    const installed = installPackagedCli({
+      platform: process.platform,
+      execPath: process.execPath,
+      resourcesPath: process.resourcesPath,
+      userData: app.getPath('userData'),
+      home: app.getPath('home'),
+      pathDirs: process.platform === 'win32' ? (process.env.PATH ?? '').split(';').filter(Boolean) : readMacPathFiles(),
+    })
+    cliCommand = installed.command
+    if (process.platform === 'win32' && installed.pathDir && !installed.onPath) addWindowsUserPath(installed.pathDir)
+  } catch (cause) {
+    console.error('[webproxy] cli', cause)
+  }
+}
+
 function resolvePreload(): string {
   const js = join(__dirname, '../preload/index.js')
   const mjs = join(__dirname, '../preload/index.mjs')
@@ -393,6 +414,7 @@ app.whenReady().then(() => {
   if (saved.passiveScan) passive.setEnabled(true)
   liveHost = saved.host
   intercept = { requests: saved.interceptRequests, responses: saved.interceptResponses }
+  installCli()
   void boot().catch((cause: unknown) => {
     proxyUnavailable(cause instanceof Error ? cause.message : '起動に失敗しました')
   })

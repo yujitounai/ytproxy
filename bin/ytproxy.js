@@ -11,7 +11,7 @@ async function main() {
   try {
     cli = await import('../out/cli/cli/index.js')
   } catch {
-    return fail('CLI_IMPORT_FAILED', 'Node.js 24 以上で npm run build:cli を実行してください')
+    return fail('CLI_IMPORT_FAILED', 'CLI を読み込めませんでした。リポジトリから使うときは Node.js 24 以上で npm run build:cli を実行してください')
   }
   const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const result = await cli.run(process.argv.slice(2), version)

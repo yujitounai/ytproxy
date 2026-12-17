@@ -35,6 +35,7 @@ function Workbench() {
     passiveScan: false,
     historySplit: false,
     error: null,
+    cliCommand: null,
   })
   // 保存済みの設定を読み込むまでは設定画面を作らない(初期値のまま保存し直して上書きするのを防ぐ)。
   const [loaded, setLoaded] = useState(false)
@@ -181,6 +182,7 @@ function Workbench() {
       <header className="topbar">
         <strong>ytProxy</strong>
         <span className="muted">{state.port === null ? '起動中' : formatEndpoint(state.host, state.port)}</span>
+        {state.cliCommand ? <span className="muted cli-command" title={state.cliCommand}>CLI {state.cliCommand}</span> : null}
         <label>
           <input
             type="checkbox"

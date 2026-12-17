@@ -5,8 +5,8 @@ directories:
   output: release
 files:
   - package.json
+  - bin/ytproxy.js
   - out/**/*
-  - '!out/cli/**'
 mac:
   icon: build/icon.icns
   category: public.app-category.developer-tools
@@ -16,4 +16,11 @@ mac:
   target:
     - dmg
     - dir
+  extraFiles:
+    - from: build/ytproxy.sh
+      to: MacOS/ytproxy-cli
+win:
+  extraFiles:
+    - from: build/ytproxy.cmd
+      to: ytproxy.cmd
 artifactName: ${productName}-${version}-${arch}.${ext}

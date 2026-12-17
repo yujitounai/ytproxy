@@ -6,11 +6,12 @@
 
 ## 保存ログ用 CLI
 
-Node.js 24 以上を推奨します。リポジトリで `npm ci` 済みなら `npm run build:cli` だけで使えます。
-Electron の起動と常駐サービスは不要です。`log` はファイルを読むだけで、ネットワークへは出ません。`send` は指定した URL へ 1 件送り、その結果をログへ足します。Mac アプリへの同梱やグローバルインストールは不要です。
-エージェントからはこのディレクトリを作業場所にして次のように実行します。
+配布アプリを起動すると、ターミナルから `ytproxy` を使えます。CLI はアプリに同梱され、Node.js はアプリ本体を使うので別途インストールしません。アプリ内の起動口は `Contents/MacOS/ytproxy-cli` で、Windows では exe の隣の `ytproxy.cmd` です。起動のたびに `ytproxy` の参照先を更新します。`/usr/local/bin` と Homebrew の bin に置けないときは、`~/bin` を作り、`~/.zprofile` と `~/.zshrc` にそのディレクトリを足します。Windows ではユーザーの Path に足します。新しいターミナルから有効です。
+リポジトリで使うときは Node.js 24 以上で `npm run build:cli` を実行し、`./bin/ytproxy.js` を呼びます。Electron の起動と常駐サービスは不要です。`log` はファイルを読むだけで、ネットワークへは出ません。`send` は指定した URL へ 1 件送り、その結果をログへ足します。
+エージェントからは次のように実行します。
 
 ```sh
+ytproxy --version
 ./bin/ytproxy.js --version
 ./bin/ytproxy.js commands --json
 ./bin/ytproxy.js log info --file session.json
