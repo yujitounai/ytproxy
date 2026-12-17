@@ -327,6 +327,26 @@ export async function startProxy(options: {
   }
 }
 
+export async function deliverRequest(input: {
+  url: string
+  requestText: string
+  rejectUnauthorized?: boolean
+}): Promise<ExchangeDetail> {
+  let detail: ExchangeDetail | undefined
+  await repeatRequest(
+    { url: input.url, requestText: input.requestText, source: 'repeater' },
+    {
+      rejectUnauthorized: input.rejectUnauthorized !== false,
+      nextId: () => 0,
+      emit(event) {
+        if (event.type === 'exchange') detail = event.detail
+      },
+    },
+  )
+  if (!detail) throw new Error('応答を記録できませんでした')
+  return detail
+}
+
 async function repeatRequest(
   input: { url: string; requestText: string; source?: 'repeater' | 'intruder' },
   context: { rejectUnauthorized: boolean; nextId: () => number; emit: (event: ProxyEvent) => void },

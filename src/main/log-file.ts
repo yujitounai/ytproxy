@@ -1,8 +1,10 @@
-import { chmodSync, createWriteStream, readFileSync, type WriteStream } from 'node:fs'
+import { chmodSync, createWriteStream, readFileSync, statSync, type WriteStream } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { extname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { ExchangeDetail } from '../shared/types.js'
+
+export const LOG_FILE_LIMIT = 64 * 1024 * 1024
 
 export type ProxyLogDocument = {
   kind: 'webproxy-log'
@@ -18,6 +20,15 @@ export function proxyLogFormat(filePath: string): 'json' | 'sqlite' {
 }
 
 export async function readProxyLog(filePath: string): Promise<ExchangeDetail[]> {
+  return (await readProxyLogData(filePath)).items
+}
+
+type LogData = { savedAt: string | null; items: ExchangeDetail[] }
+
+export async function readProxyLogData(filePath: string): Promise<LogData> {
+  const stat = statSync(filePath, { throwIfNoEntry: false })
+  if (!stat?.isFile()) throw new Error('ログを読めませんでした')
+  if (stat.size > LOG_FILE_LIMIT) throw new Error('64 MiB を超えるログは対象外です')
   try {
     return proxyLogFormat(filePath) === 'sqlite' ? await readSqliteLog(filePath) : readJsonLog(filePath)
   } catch (error) {
@@ -137,13 +148,19 @@ async function writeJsonLog(filePath: string, items: Iterable<ExchangeDetail>, s
   }
 }
 
-function readJsonLog(filePath: string): ExchangeDetail[] {
+function readJsonLog(filePath: string): LogData {
   const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<ProxyLogDocument>
   if (parsed.kind !== 'webproxy-log' || parsed.version !== 1 || !Array.isArray(parsed.items)) throw new Error('ログの形式が正しくありません')
-  return parsed.items.map((item) => logItem(item))
+  return { savedAt: logDate(parsed.savedAt), items: parsed.items.map(logItem) }
 }
 
-async function readSqliteLog(filePath: string): Promise<ExchangeDetail[]> {
+function logDate(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T/.test(value)) return null
+  const date = new Date(value)
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null
+}
+
+async function readSqliteLog(filePath: string): Promise<LogData> {
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(filePath, { readOnly: true })
   try {
@@ -155,7 +172,7 @@ async function readSqliteLog(filePath: string): Promise<ExchangeDetail[]> {
       FROM exchanges
       ORDER BY position ASC
     `).all()
-    return rows.map((row) => logItem(sqliteItem(row)))
+    return { savedAt: logDate(meta.get('saved_at')), items: rows.map((row) => logItem(sqliteItem(row))) }
   } finally {
     db.close()
   }

@@ -21,3 +21,15 @@ describe('history generation', () => {
     expect(history.current()).toBe(4)
   })
 })
+
+it('keeps old ids retired across gaps and multiple clear operations', () => {
+  const history = createHistoryGeneration()
+  history.note(1)
+  history.retire(2)
+  history.note(10001)
+  history.retire(3)
+  history.retire(4)
+  history.note(10002)
+  for (const id of [1, 10001]) expect(belongsToHistory(history.of(id), history.current())).toBe(false)
+  expect(history.of(10002)).toBe(4)
+})

@@ -1,18 +1,24 @@
 // 通信 ID は、払い出したときの履歴世代に属する。世代を進めたあとに届く更新は、新しい履歴へ書かない。
 export function createHistoryGeneration(start = 1) {
   let current = normalize(start)
-  const born = new Map<number, number>()
+  // ID は単調増加する。現世代への所属判定には直前の境界だけで足りる。
+  let highest = 0
+  let retiredThrough = 0
+  let retiredGeneration = 0
   return {
     current: () => current,
     note(id: number): void {
-      if (!born.has(id)) born.set(id, current)
+      highest = Math.max(highest, id)
     },
     of(id: number): number {
-      return born.get(id) ?? current
+      return id <= retiredThrough ? retiredGeneration : current
     },
     retire(generation: number): void {
       const next = normalize(generation)
-      if (next > current) current = next
+      if (next <= current) return
+      retiredThrough = highest
+      retiredGeneration = current
+      current = next
     },
   }
 }

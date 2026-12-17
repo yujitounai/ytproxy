@@ -20,8 +20,7 @@ type Inbound =
   | { type: 'repeat'; token: number; url: string; requestText: string; source?: 'repeater' | 'intruder' }
   | { type: 'group-send'; token: number; mode: SendGroupMode; items: SendGroupItem[] }
   | { type: 'close' }
-  | { type: 'advance-id'; next: number }
-  | { type: 'retire-history'; generation: number }
+  | { type: 'retire-history'; generation: number; next: number }
 
 const parent = (process as NodeJS.Process & { parentPort?: ParentPort }).parentPort
 let proxy: ProxyController | null = null
@@ -37,14 +36,12 @@ parent?.on('message', (event) => {
 
 async function handle(message: Inbound): Promise<void> {
   try {
-    if (message.type === 'advance-id') {
+    if (message.type === 'retire-history') {
       if (Number.isInteger(message.next) && message.next > carriedId) carriedId = message.next
       proxy?.advanceId(message.next)
-      return
-    }
-    if (message.type === 'retire-history') {
       if (Number.isInteger(message.generation) && message.generation > carriedGeneration) carriedGeneration = message.generation
       proxy?.retireHistory(carriedGeneration)
+      parent?.postMessage({ type: 'history-retired', generation: carriedGeneration })
       return
     }
     if (message.type === 'start') {
@@ -123,12 +120,16 @@ async function bind(next: { host: string; port: number; rejectUnauthorized: bool
   }
   try {
     proxy = await startProxy({ ...next, ca, startId: carriedId, historyGeneration: carriedGeneration })
+    proxy.advanceId(carriedId)
+    proxy.retireHistory(carriedGeneration)
     proxy.on((event) => parent?.postMessage(event))
     current = next
     parent?.postMessage({ type: 'ready', port: proxy.port, host: next.host, restored: false })
   } catch (error) {
     if (!restore) throw error
     proxy = await startProxy({ ...current, ca, startId: carriedId, historyGeneration: carriedGeneration })
+    proxy.advanceId(carriedId)
+    proxy.retireHistory(carriedGeneration)
     proxy.on((event) => parent?.postMessage(event))
     const detail = error instanceof Error ? error.message : 'bind failed'
     parent?.postMessage({

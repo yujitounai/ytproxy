@@ -21,6 +21,7 @@ app.setName('ytProxy')
 app.commandLine.appendSwitch('disable-quic')
 
 type ChildMessage =
+  | { type: 'history-retired'; generation: number }
   | { type: 'ready'; port: number; host: string; restored?: boolean; message?: string }
   | { type: 'fatal'; message: string }
   | { type: 'repeat-result'; token: number; result: RepeatResult }
@@ -172,17 +173,32 @@ async function boot(): Promise<void> {
   })
 }
 
-function retireHistory(): void {
-  historyGeneration += 1
-  child?.postMessage({ type: 'retire-history', generation: historyGeneration })
+let historyTicket = 1
+let historyWaiter: { generation: number; resolve: () => void; reject: (err: Error) => void } | null = null
+
+// 子が ID と世代をまとめて切り替えた時点を、履歴を置き換える境界にする。
+async function retireHistory(): Promise<void> {
+  if (historyWaiter) throw new Error('履歴の切り替え中です')
+  const generation = ++historyTicket
+  const worker = child
+  if (!worker) {
+    historyGeneration = generation
+    return
+  }
+  const timer = setTimeout(() => historyWaiter?.reject(new Error('履歴の切り替えがタイムアウトしました')), 10000)
+  try {
+    await new Promise<void>((resolve, reject) => {
+      historyWaiter = { generation, resolve, reject }
+      worker.postMessage({ type: 'retire-history', generation, next: nextHistoryId })
+    })
+  } finally {
+    clearTimeout(timer)
+    historyWaiter = null
+  }
 }
 
 function raiseHistoryId(id: number): void {
   if (Number.isInteger(id) && id + 1 > nextHistoryId) nextHistoryId = id + 1
-}
-
-function publishHistoryId(): void {
-  child?.postMessage({ type: 'advance-id', next: nextHistoryId })
 }
 
 function rememberForwarded(key: string): void {
@@ -196,6 +212,7 @@ function rememberForwarded(key: string): void {
 }
 
 function proxyUnavailable(message: string): void {
+  historyWaiter?.reject(new Error(message))
   starting = false
   port = null
   error = message
@@ -216,6 +233,11 @@ function proxyUnavailable(message: string): void {
 }
 
 function onChild(message: ChildMessage): void {
+  if (message.type === 'history-retired') {
+    historyGeneration = Math.max(historyGeneration, message.generation)
+    if (historyWaiter?.generation === message.generation) historyWaiter.resolve()
+    return
+  }
   if (message.type === 'ready') {
     finishListen(message)
     return
@@ -408,8 +430,8 @@ ipcMain.handle('history:websocket', (_event, id: unknown) => {
   if (typeof id !== 'number' || !Number.isInteger(id)) return []
   return session?.webSocketMessages(id) ?? []
 })
-ipcMain.handle('history:clear', () => {
-  retireHistory()
+ipcMain.handle('history:clear', async () => {
+  await retireHistory()
   session?.clear()
   passive.clear()
   broadcast({ type: 'history-clear' })
@@ -442,10 +464,9 @@ ipcMain.handle('history:open', async () => {
     const choice = parent ? await dialog.showMessageBox(parent, box) : await dialog.showMessageBox(box)
     if (choice.response !== 1) return null
   }
-  retireHistory()
-  session.replace(items)
   for (const item of items) raiseHistoryId(item.id)
-  publishHistoryId()
+  await retireHistory()
+  session.replace(items)
   broadcast({ type: 'history-clear' })
   passive.clear()
   if (saved.passiveScan) passive.setEnabled(true)

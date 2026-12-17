@@ -1,8 +1,34 @@
 # ytProxy
 
-0.4.1 です。手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。
+0.5.0 です。手元の Mac で動かす、手動診断用のローカル HTTP プロキシです。
 
 待受の初期値は `127.0.0.1:8080` です。Settings から IP アドレスとポートを変えられます。指定したポートが使用中なら、続く 10 ポートまで順に試します。実際の待受はウィンドウ上部に出ます。ループバック以外のアドレスを選ぶと、Mac の外から届くことを確認してから待受を変えます。上流の証明書検証、Intercept、Scope、Match & Replace、パッシブスキャンは Settings に残り、次回の起動に引き継がれます。
+
+## 保存ログ用 CLI
+
+Node.js 24 以上を推奨します。リポジトリで `npm ci` 済みなら `npm run build:cli` だけで使えます。
+Electron の起動と常駐サービスは不要です。`log` はファイルを読むだけで、ネットワークへは出ません。`send` は指定した URL へ 1 件送り、その結果をログへ足します。Mac アプリへの同梱やグローバルインストールは不要です。
+エージェントからはこのディレクトリを作業場所にして次のように実行します。
+
+```sh
+./bin/ytproxy.js --version
+./bin/ytproxy.js commands --json
+./bin/ytproxy.js log info --file session.json
+./bin/ytproxy.js log list --file session.sqlite3 --limit 20 --offset 0 --fields id,method,status
+./bin/ytproxy.js log show 7 --file session.sqlite3
+./bin/ytproxy.js log stats --file session.json --method GET --status 200
+./bin/ytproxy.js send --url http://127.0.0.1:8080/ --request request.txt --log agent.json --scope scope.json
+```
+
+- GUI の Save log で保存した JSON と SQLite（.sqlite、.sqlite3、.db）を読み取ります。GUI の Open log と CLI は全件をメモリに読み込むため、読み込み上限は 64 MiB です。ページ指定は出力量を制限します。
+- 標準出力は常に JSON 1 行です。`--json` は省略できます。Node.js の警告は標準エラーに出る場合があります。
+- 成功時は `{"ok":true,"data":...}`、失敗時は `{"ok":false,"error":{"code":"...","message":"..."}}` を返します。終了コードは成功が 0、読み込み失敗などが 1、引数エラーが 2、ファイルまたは履歴が見つからない場合が 3 です。接続失敗でログへ残した場合は、終了コード 1 の `data` にその記録も入ります。
+- `list` は保存順の配列と `meta`（total、offset、limit、hasMore）を返します。offset は 0 始まり、limit は既定 20、最大 500 です。total は絞り込み後の件数です。`show` はファイル内の ID を指定します。
+- `list` の出力項目は id、method、status、length、durationMs、protocol、source、failed です。URL、ヘッダー、本文、エラーの原文は出しません。`show` は同じ項目に加え、URL、リクエスト、レスポンス、エラーの原文を返します。Cookie や Authorization もここに入ります。未対応のメソッドとプロトコルは OTHER です。failed は通信エラーの有無を表し、HTTP ステータスとは別に集計します。
+- `info` は形式、ファイルサイズ、保存日時（UTC、不明なら null）、件数を返します。`stats` はメソッド別・ステータス別の件数と通信エラー件数を返します。
+- `INVALID_URL` と `INVALID_SCOPE` は終了コード 2 です。`LOG_BUSY` は同じログがロック中のため、送信前に中止したことを示します。異常終了で `.lock` が残った場合は、そのログを使うプロセスがすべて終了したことを確認してからロックファイルを取り除いてください。
+- `LOG_WRITE_FAILED` で `data.persisted` が false の場合、送信処理後に保存が失敗しています。履歴 ID は null です。処理が重複するおそれがあるため自動再送しないでください。保存後に 64 MiB を超える場合も元のログを維持します。保存先を確保できず送信前に中止した場合は `data` を返しません。
+- `send` は `--request` のテキストを、Repeater と同じ経路で 1 件送ります。`--scope` は必須です。Scope の外なら接続せず、ログにも残しません。届いた通信と接続失敗は `--log` の末尾へ足します。ログが無いときは新しく作ります。ID は既存の最大値の次です。上流の証明書検証は既定で有効です。検証を外すときだけ `--insecure` を付けます。
 
 ## 画面
 
@@ -19,7 +45,7 @@
 - HTTP/1.1 と HTTP/2 の中継。上流が ALPN で選んだプロトコルだけを、クライアント側にも使います。HTTP/1 と HTTP/2 の変換はしません。
 - HTTP history。通信はテンポラリの SQLite に新しい順で残し、件数の上限はありません。メソッド、ステータス、拡張子、MIME、本文の検索で絞り込めます。同じ通信の更新は 1 件にまとまります。終了するとファイルごと消えます。
 - 履歴の右クリック。Send to Repeater、Send to Intruder、Send to Race、Copy URL、リクエストとレスポンスのコピー、Open log、Save log、Clear history があります。Save log は JSON です。拡張子が `.sqlite`、`.sqlite3`、`.db` のときは SQLite です。Open log は、そのファイルを今の履歴として開き直します。履歴が残っているときは、置き換える前に確認します。パッシブスキャンがオンなら、開いた通信も見ます。WebSocket の保存ログに入るのは握手の HTTP です。Settings では、履歴のリクエストとレスポンスを上下に並べて同時に表示できます。
-- Scope。ホストとパスの正規表現で対象を決め、履歴の表示、Intercept、Intruder の送信先に使います。
+- Scope。ホストとパスの正規表現で対象を決め、履歴の表示、Intercept、Intruder の送信先、CLI の `send` に使います。GUI の Repeater は Scope を見ません。
 - Match & Replace。リクエストとレスポンスのヘッダや本文を、Intercept の前に正規表現で置換します。Intercept がオフでも動きます。
 - Intercept。リクエストとレスポンスを別々に止め、Forward または Drop できます。止まっているものをまとめて流す Forward all があります。初期状態はオフです。
 - Intruder の送り方は Sniper、Battering ram、Pitchfork、Cluster bomb です。ペイロードはリスト、数値、日付です。接頭辞、接尾辞、URL エンコード、Base64 を順にかけられます。リストはテキストファイルから 1 行 1 件で読み込めます。送り方は 1 件ずつ、または並列です。1 回の攻撃は 5000 件までです。

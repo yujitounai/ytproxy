@@ -6,6 +6,7 @@ directories:
 files:
   - package.json
   - out/**/*
+  - '!out/cli/**'
 mac:
   icon: build/icon.icns
   category: public.app-category.developer-tools

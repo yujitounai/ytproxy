@@ -20,7 +20,7 @@ export function ProxyView(props: {
   onSendToRepeater: (detail: ExchangeDetail) => void
   onSendToIntruder: (detail: ExchangeDetail) => void
   onSendToRace: (detail: ExchangeDetail) => void
-  onClearHistory: () => void
+  onClearHistory: () => Promise<void>
   scope: ScopeSettings
   split: boolean
   search: (text: string) => Promise<HistoryHit[]>
@@ -387,7 +387,9 @@ export function ProxyView(props: {
             saving={saving}
             onClearHistory={() => {
               setMenu(null)
-              props.onClearHistory()
+              void props.onClearHistory().catch((error: unknown) => {
+                setSaveNote(error instanceof Error ? error.message : '履歴を消去できませんでした')
+              })
             }}
           />
         ) : null}
@@ -555,7 +557,7 @@ function HistoryMenu(props: {
       <button type="button" role="menuitem" disabled={!props.canClear || props.saving} onClick={props.onSaveLog}>
         Save log
       </button>
-      <button type="button" role="menuitem" disabled={!props.canClear} onClick={props.onClearHistory}>
+      <button type="button" role="menuitem" disabled={!props.canClear || props.saving} onClick={props.onClearHistory}>
         Clear history
       </button>
     </div>

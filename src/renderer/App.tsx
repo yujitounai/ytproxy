@@ -152,8 +152,8 @@ function Workbench() {
     if (next) setState(withTools(next))
   }
 
-  function clearHistory() {
-    void window.webproxy?.clearHistory()
+  async function clearHistory() {
+    await window.webproxy?.clearHistory()
   }
 
   function sendToRepeater(detail: ExchangeDetail) {
