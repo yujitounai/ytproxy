@@ -13,6 +13,8 @@ function row(id: number, url: string, method = 'GET'): HistorySummary {
     protocol: 'HTTP/1.1',
     contentType: 'text/html',
     error: null,
+    label: '',
+    note: '',
   }
 }
 

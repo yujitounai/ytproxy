@@ -14,7 +14,7 @@ import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type
 import type { SendGroupResponse } from '../shared/group-send.js'
 import { prepareGroup, type SendGroupMode } from '../shared/group-send.js'
 import { belongsToHistory } from '../proxy/history-generation.js'
-import { historySummary, type AppState, type BrowserCommand, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent, type WebSocketLog } from '../shared/types.js'
+import { historyLabel, historyNote, historySummary, type AppState, type BrowserCommand, type HistoryLabel, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent, type WebSocketLog } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -280,8 +280,12 @@ function onChild(message: ChildMessage): void {
   if (message.type === 'exchange') {
     raiseHistoryId(message.detail.id)
     if (!belongsToHistory(message.generation, historyGeneration)) return
+    let stored = null as ReturnType<SessionLog['get']>
     try {
-      if (session) session.upsert(message.detail)
+      if (session) {
+        session.upsert(message.detail)
+        stored = session.get(message.detail.id)
+      }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : '履歴の保存に失敗しました'
       publishState()
@@ -291,7 +295,7 @@ function onChild(message: ChildMessage): void {
     } catch (cause) {
       console.error('[passive-scan]', cause)
     }
-    broadcast({ type: 'exchange', summary: historySummary(message.detail) })
+    broadcast({ type: 'exchange', summary: historySummary(stored ?? message.detail) })
     return
   }
   if (message.type === 'websocket') {
@@ -447,6 +451,24 @@ ipcMain.handle('history:search', (_event, text: unknown) => {
 ipcMain.handle('history:item', (_event, id: unknown) => {
   if (typeof id !== 'number' || !Number.isInteger(id)) return null
   return session?.get(id) ?? null
+})
+ipcMain.handle('history:annotate', (_event, input: unknown) => {
+  if (!session || !input || typeof input !== 'object') return null
+  const row = input as { id?: unknown; label?: unknown; note?: unknown }
+  if (typeof row.id !== 'number' || !Number.isInteger(row.id)) return null
+  const patch: { label?: HistoryLabel | ''; note?: string } = {}
+  if ('label' in row) {
+    if (row.label !== '' && historyLabel(row.label) === '') return null
+    patch.label = historyLabel(row.label)
+  }
+  if ('note' in row) {
+    if (typeof row.note !== 'string') return null
+    patch.note = historyNote(row.note)
+  }
+  if (!('label' in row) && !('note' in row)) return null
+  const summary = session.annotate(row.id, patch)
+  if (summary) broadcast({ type: 'exchange', summary })
+  return summary
 })
 ipcMain.handle('history:websocket', (_event, id: unknown) => {
   if (typeof id !== 'number' || !Number.isInteger(id)) return []

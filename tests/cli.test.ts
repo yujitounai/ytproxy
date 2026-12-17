@@ -41,6 +41,7 @@ describe.each(['json', 'sqlite3'])('offline CLI %s', ext => {
     const result = await log('show', '9')
     expect(result).toMatchObject({ exit: 0, body: { data: { id: 9, failed: true, error: 'PRIVATE', responseText: 'PRIVATE' } } })
     expect(result.body.data && 'requestText' in result.body.data ? result.body.data.requestText : '').toContain('Cookie: PRIVATE')
+    expect(await log('show', '7')).toMatchObject({ body: { data: { label: '', note: '' } } })
     expect(await log('show', '1')).toMatchObject({ exit: 3, body: { error: { code: 'LOG_NOT_FOUND' } } })
     expect(readFileSync(file)).toEqual(before)
   })

@@ -1,8 +1,8 @@
 import { chmodSync, rmSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { contentTypeOf, type ExchangeDetail, type HistoryHit, type HistorySummary, type WebSocketFrame, type WebSocketKind, type WebSocketLog } from '../shared/types.js'
+import { contentTypeOf, historyLabel, historyNote, historySummary, type ExchangeDetail, type HistoryHit, type HistoryLabel, type HistorySummary, type WebSocketFrame, type WebSocketKind, type WebSocketLog } from '../shared/types.js'
 
-const columns = 'id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only, content_type'
+const columns = 'id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only, content_type, label, note'
 const SEARCH_LIMIT = 500
 
 export type SessionLog = {
@@ -15,6 +15,7 @@ export type SessionLog = {
   count(): number
   maxId(): number
   summaries(): HistorySummary[]
+  annotate(id: number, patch: { label?: HistoryLabel | ''; note?: string }): HistorySummary | null
   search(text: string): HistoryHit[]
   get(id: number): ExchangeDetail | null
   entries(): Generator<ExchangeDetail>
@@ -54,10 +55,10 @@ export function openSessionLog(filePath: string): SessionLog {
       content_type TEXT NOT NULL DEFAULT ''
     );
   `)
-  ensureContentType(db)
+  ensureExchangeColumns(db)
   const upsert = db.prepare(`
     INSERT INTO exchanges (${columns})
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       source = excluded.source,
       method = excluded.method,
@@ -72,8 +73,9 @@ export function openSessionLog(filePath: string): SessionLog {
       read_only = excluded.read_only,
       content_type = excluded.content_type
   `)
+  const annotateStmt = db.prepare('UPDATE exchanges SET label = ?, note = ? WHERE id = ?')
   const summaryStmt = db.prepare(`
-    SELECT id, source, method, url, status, length, protocol, error, content_type
+    SELECT id, source, method, url, status, length, protocol, error, content_type, label, note
     FROM exchanges
     ORDER BY id DESC
   `)
@@ -121,7 +123,18 @@ export function openSessionLog(filePath: string): SessionLog {
         detail.responseText,
         detail.readOnly ? 1 : 0,
         contentTypeOf(detail.responseText),
+        historyLabel(detail.label),
+        historyNote(detail.note),
       )
+    },
+    annotate(id, patch) {
+      const current = this.get(id)
+      if (!current) return null
+      const label = patch.label === undefined ? historyLabel(current.label) : historyLabel(patch.label)
+      const note = patch.note === undefined ? historyNote(current.note) : historyNote(patch.note)
+      annotateStmt.run(label, note, id)
+      const next = this.get(id)
+      return next ? historySummary(next) : null
     },
     addWebSocket(exchangeId, message) {
       const clean = cleanFrame(message)
@@ -214,6 +227,8 @@ function toSummary(row: Record<string, unknown>): HistorySummary {
     protocol: stringOf(row.protocol),
     contentType: stringOf(row.content_type),
     error: row.error === null || row.error === undefined ? null : stringOf(row.error),
+    label: historyLabel(row.label),
+    note: historyNote(row.note),
   }
 }
 
@@ -236,10 +251,12 @@ function excerpt(text: string, at: number, length: number): string {
   return text.slice(start, end).replace(/\s+/g, ' ').trim()
 }
 
-function ensureContentType(db: DatabaseSync): void {
+function ensureExchangeColumns(db: DatabaseSync): void {
   const rows = db.prepare('PRAGMA table_info(exchanges)').all()
-  const names = rows.map((row) => stringOf(asRow(row).name))
-  if (!names.includes('content_type')) db.exec(`ALTER TABLE exchanges ADD COLUMN content_type TEXT NOT NULL DEFAULT ''`)
+  const names = new Set(rows.map((row) => stringOf(asRow(row).name)))
+  if (!names.has('content_type')) db.exec(`ALTER TABLE exchanges ADD COLUMN content_type TEXT NOT NULL DEFAULT ''`)
+  if (!names.has('label')) db.exec(`ALTER TABLE exchanges ADD COLUMN label TEXT NOT NULL DEFAULT ''`)
+  if (!names.has('note')) db.exec(`ALTER TABLE exchanges ADD COLUMN note TEXT NOT NULL DEFAULT ''`)
 }
 
 function toDetail(row: Record<string, unknown>): ExchangeDetail {
@@ -257,6 +274,8 @@ function toDetail(row: Record<string, unknown>): ExchangeDetail {
     requestText: stringOf(row.request_text),
     responseText: stringOf(row.response_text),
     readOnly: row.read_only === 1 || row.read_only === 1n,
+    label: summary.label,
+    note: summary.note,
   }
 }
 

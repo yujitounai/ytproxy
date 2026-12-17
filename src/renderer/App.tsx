@@ -254,6 +254,9 @@ function Workbench() {
           scope={state.scope ?? EMPTY_SCOPE}
           split={state.historySplit}
           search={searchHistory}
+          onAnnotate={async (id, patch) => {
+            await window.webproxy?.annotateHistory({ id, ...patch })
+          }}
         />
       ) : pane === 'repeater' ? (
         <RepeaterView

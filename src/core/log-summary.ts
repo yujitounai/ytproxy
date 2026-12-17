@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs'
 import { LOG_FILE_LIMIT, proxyLogFormat, readProxyLogData } from '../main/log-file.js'
+import { historyLabel, historyNote } from '../shared/types.js'
 
 export class LogError extends Error {
   constructor(public code: string, message: string) {
@@ -16,6 +17,8 @@ type Row = {
   protocol: string
   source: string
   failed: boolean
+  label: string
+  note: string
 }
 
 export type LogQuery = {
@@ -29,7 +32,7 @@ export type LogQuery = {
   fields?: string[]
 }
 
-export const columns = ['id', 'method', 'status', 'length', 'durationMs', 'protocol', 'source', 'failed'] as const satisfies readonly (keyof Row)[]
+export const columns = ['id', 'method', 'status', 'length', 'durationMs', 'protocol', 'source', 'failed', 'label', 'note'] as const satisfies readonly (keyof Row)[]
 
 function countBy(rows: Row[], key: 'method' | 'status') {
   const counts: Record<string, number> = Object.create(null)
@@ -60,7 +63,18 @@ export async function queryLog(q: LogQuery) {
     if (q.status !== undefined && item.status !== q.status) continue
     const { id, status, length, durationMs, source } = item
     const protocol = /^(HTTP\/(1\.0|1\.1|2|2\.0|3)|WebSocket)$/.test(item.protocol) ? item.protocol : 'OTHER'
-    rows.push({ id, method, status, length, durationMs, source, protocol, failed: item.error !== null })
+    rows.push({
+      id,
+      method,
+      status,
+      length,
+      durationMs,
+      source,
+      protocol,
+      failed: item.error !== null,
+      label: historyLabel(item.label),
+      note: historyNote(item.note),
+    })
   }
   const total = rows.length
   if (q.action === 'info') return { data: { format: proxyLogFormat(q.file), bytes: stat.size, savedAt, total } }

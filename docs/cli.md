@@ -228,6 +228,8 @@ ID は既存の最大値の次です。空のログなら 1 です。保存後�
 | `protocol` | string | `HTTP/1.0` `HTTP/1.1` `HTTP/2` `HTTP/2.0` `HTTP/3` `WebSocket`。それ以外は `OTHER` |
 | `source` | string | `proxy` `repeater` `intruder` `race`。未知の値は `proxy` |
 | `failed` | boolean | `error` が null ではない |
+| `label` | string | 色ラベル。`red` `orange` `yellow` `green` `blue` `purple` `gray`。付いていなければ空文字 |
+| `note` | string | その通信のメモ。最大 2000 文字。無ければ空文字 |
 
 ## リクエストファイル
 

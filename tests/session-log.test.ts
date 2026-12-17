@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
-import { writeProxyLog } from '../src/main/log-file.js'
+import { readProxyLog, writeProxyLog } from '../src/main/log-file.js'
 import { discardSession, openSessionLog } from '../src/main/session-log.js'
 import type { ExchangeDetail } from '../src/shared/types.js'
 
@@ -33,6 +33,8 @@ function item(id: number, extra: Partial<ExchangeDetail> = {}): ExchangeDetail {
     requestText: `GET /${id} HTTP/2\n\n`,
     responseText: id === 1 ? '' : 'ok',
     readOnly: false,
+    label: '',
+    note: '',
     ...extra,
   }
 }
@@ -62,6 +64,25 @@ describe('session log', () => {
     expect(session.search('%')).toEqual([])
     session.clear()
     expect(session.summaries()).toEqual([])
+    session.close()
+  })
+
+  it('keeps a label and a note when the same exchange is updated', async () => {
+    const dir = scratch()
+    const session = openSessionLog(join(dir, 'session.sqlite3'))
+    session.upsert(item(4))
+    expect(session.annotate(4, { label: 'green', note: '再送する' })).toMatchObject({ id: 4, label: 'green', note: '再送する' })
+    session.upsert(item(4, { status: 204, responseText: 'done' }))
+    expect(session.get(4)).toMatchObject({ status: 204, responseText: 'done', label: 'green', note: '再送する' })
+    expect(session.summaries().find((entry) => entry.id === 4)?.label).toBe('green')
+    expect(session.annotate(4, { label: '' })?.label).toBe('')
+    expect(session.get(4)?.note).toBe('再送する')
+    expect(session.annotate(4, { note: 'あ'.repeat(2001) })?.note).toHaveLength(2000)
+    expect(session.annotate(99, { label: 'red' })).toBeNull()
+    const saved = join(dir, 'marked.json')
+    await writeProxyLog(saved, session.entries(), '2026-12-17T00:00:00.000Z')
+    const [read] = await readProxyLog(saved)
+    expect(read).toMatchObject({ id: 4, label: '', note: 'あ'.repeat(2000) })
     session.close()
   })
 

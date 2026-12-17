@@ -1,6 +1,31 @@
 import type { MatchReplaceRule } from './match-replace.js'
 import type { ScopeSettings } from './scope.js'
 
+export const HISTORY_LABELS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'] as const
+
+export type HistoryLabel = (typeof HISTORY_LABELS)[number]
+
+export const HISTORY_LABEL_NAMES: Record<HistoryLabel, string> = {
+  red: '赤',
+  orange: '橙',
+  yellow: '黄',
+  green: '緑',
+  blue: '青',
+  purple: '紫',
+  gray: '灰',
+}
+
+export const NOTE_LIMIT = 2000
+
+export function historyLabel(value: unknown): HistoryLabel | '' {
+  return typeof value === 'string' && (HISTORY_LABELS as readonly string[]).includes(value) ? (value as HistoryLabel) : ''
+}
+
+export function historyNote(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  return value.replace(/\r\n/g, '\n').replace(/\r/g, '\n').slice(0, NOTE_LIMIT)
+}
+
 export type ExchangeDetail = {
   id: number
   source: 'proxy' | 'repeater' | 'intruder' | 'race'
@@ -14,6 +39,8 @@ export type ExchangeDetail = {
   requestText: string
   responseText: string
   readOnly: boolean
+  label?: HistoryLabel | ''
+  note?: string
 }
 
 export type HistorySummary = {
@@ -26,6 +53,8 @@ export type HistorySummary = {
   protocol: string
   contentType: string
   error: string | null
+  label: HistoryLabel | ''
+  note: string
 }
 
 export type HistoryHit = {
@@ -53,6 +82,8 @@ export function historySummary(detail: ExchangeDetail): HistorySummary {
     protocol: detail.protocol,
     contentType: contentTypeOf(detail.responseText),
     error: detail.error,
+    label: historyLabel(detail.label),
+    note: historyNote(detail.note),
   }
 }
 

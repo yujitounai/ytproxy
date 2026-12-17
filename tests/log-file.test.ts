@@ -32,6 +32,8 @@ function sample(): ExchangeDetail {
     requestText: 'GET /a?q=1 HTTP/2\nHost: example.com\n\n',
     responseText: '',
     readOnly: true,
+    label: '',
+    note: '',
   }
 }
 
@@ -146,6 +148,51 @@ describe('proxy log file', () => {
     await writeProxyLog(document, [first], '2026-12-17T00:00:00.000Z')
     await expect(readProxyLog(lines)).resolves.toEqual([first, second])
     await expect(readProxyLog(document)).resolves.toEqual([first])
+  })
+
+  it('keeps a color and a note, and reads a log saved before they existed', async () => {
+    const marked = join(scratch(), 'marked.json')
+    const item = { ...sample(), label: 'red' as const, note: '要確認' }
+    await writeProxyLog(marked, [item], '2026-12-17T00:00:00.000Z')
+    await expect(readProxyLog(marked)).resolves.toEqual([item])
+
+    const legacy = join(scratch(), 'legacy.json')
+    const { label: _label, note: _note, ...old } = sample()
+    writeFileSync(legacy, JSON.stringify({ kind: 'webproxy-log', version: 1, savedAt: '2026-12-17T00:00:00.000Z', items: [{ ...old, label: 'pink' }] }))
+    const [fromJson] = await readProxyLog(legacy)
+    expect(fromJson).toMatchObject({ id: 7, label: '', note: '' })
+
+    const sqlite = join(scratch(), 'legacy.sqlite3')
+    const db = new DatabaseSync(sqlite)
+    db.exec(`
+      CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE exchanges (
+        position INTEGER PRIMARY KEY,
+        id INTEGER NOT NULL,
+        source TEXT NOT NULL,
+        method TEXT NOT NULL,
+        url TEXT NOT NULL,
+        status INTEGER,
+        length INTEGER,
+        duration_ms INTEGER,
+        protocol TEXT NOT NULL,
+        error TEXT,
+        request_text TEXT NOT NULL,
+        response_text TEXT NOT NULL,
+        read_only INTEGER NOT NULL
+      );
+    `)
+    db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('kind', 'webproxy-log')
+    db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('version', '1')
+    db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('saved_at', '2026-12-17T00:00:00.000Z')
+    db.prepare(`
+      INSERT INTO exchanges (
+        position, id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only
+      ) VALUES (0, 7, 'proxy', 'GET', 'https://example.com/a?q=1', NULL, NULL, NULL, 'HTTP/2', NULL, 'GET /a?q=1 HTTP/2\nHost: example.com\n\n', '', 1)
+    `).run()
+    db.close()
+    const [fromSqlite] = await readProxyLog(sqlite)
+    expect(fromSqlite).toMatchObject({ id: 7, label: '', note: '' })
   })
 
   it('rejects a file that is not a proxy log', async () => {

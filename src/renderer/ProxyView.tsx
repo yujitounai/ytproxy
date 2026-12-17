@@ -1,10 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { matchesSummary, type HistoryFilter } from '@shared/history-filter'
 import type { ScopeSettings } from '@shared/scope'
-import type { ExchangeDetail, HistoryHit, HistorySummary, InterceptItem, WebSocketLog } from '@shared/types'
+import { HISTORY_LABEL_NAMES, HISTORY_LABELS, NOTE_LIMIT, type ExchangeDetail, type HistoryHit, type HistoryLabel, type HistorySummary, type InterceptItem, type WebSocketLog } from '@shared/types'
 import { MessagePane } from './MessagePane'
 
-const EMPTY_FILTER: HistoryFilter = { scopeOnly: false, method: '', status: '', extension: '', mime: '' }
+const EMPTY_FILTER: HistoryFilter = { scopeOnly: false, method: '', status: '', extension: '', mime: '', label: '' }
+const HISTORY_COLUMNS = 7
 
 const ROW_HEIGHT = 28
 
@@ -24,6 +25,7 @@ export function ProxyView(props: {
   scope: ScopeSettings
   split: boolean
   search: (text: string) => Promise<HistoryHit[]>
+  onAnnotate: (id: number, patch: { label?: HistoryLabel | ''; note?: string }) => Promise<void>
 }) {
   const [filter, setFilter] = useState<HistoryFilter>(EMPTY_FILTER)
   const [text, setText] = useState('')
@@ -36,6 +38,8 @@ export function ProxyView(props: {
   const [saving, setSaving] = useState(false)
   const [openDetail, setOpenDetail] = useState<ExchangeDetail | null>(null)
   const [socketMessages, setSocketMessages] = useState<WebSocketLog[]>([])
+  const [noteDraft, setNoteDraft] = useState('')
+  const [noteId, setNoteId] = useState<number | null>(null)
   const socketLogRef = useRef<HTMLDivElement>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewHeight, setViewHeight] = useState(400)
@@ -46,12 +50,17 @@ export function ProxyView(props: {
       props.history.filter((item) => {
         if (!matchesSummary(item, filter, props.scope)) return false
         if (!needle) return true
-        const summary = `${item.method} ${item.url} ${item.status ?? ''} ${item.protocol} ${item.error ?? ''} ${item.source} ${item.contentType}`.toLowerCase()
+        const summary = `${item.method} ${item.url} ${item.status ?? ''} ${item.protocol} ${item.error ?? ''} ${item.source} ${item.contentType} ${item.note}`.toLowerCase()
         return summary.includes(needle) || hits.has(item.id)
       }),
     [props.history, props.scope, filter, needle, hits],
   )
   const displayed = rows.find((item) => item.id === selectedId) ?? rows[0] ?? null
+  const openId = displayed?.id ?? null
+  if (openId !== noteId) {
+    setNoteId(openId)
+    setNoteDraft(displayed?.note ?? '')
+  }
   const detailStamp = displayed ? `${displayed.id}:${displayed.status ?? ''}:${displayed.length ?? ''}:${displayed.error ?? ''}` : ''
   const held = props.intercepts[0] ?? null
   const windowStart = rows.length === 0 ? 0 : Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 12)
@@ -282,6 +291,18 @@ export function ProxyView(props: {
             <input value={filter.mime} onChange={(event) => setFilter({ ...filter, mime: event.target.value })} placeholder="json" spellCheck={false} />
           </label>
           <label>
+            色
+            <select value={filter.label} onChange={(event) => setFilter({ ...filter, label: event.target.value as HistoryFilter['label'] })}>
+              <option value="">すべて</option>
+              {HISTORY_LABELS.map((color) => (
+                <option key={color} value={color}>
+                  {HISTORY_LABEL_NAMES[color]}
+                </option>
+              ))}
+              <option value="none">なし</option>
+            </select>
+          </label>
+          <label>
             Search
             <input className="search" value={text} onChange={(event) => setText(event.target.value)} placeholder="cookie, API key" spellCheck={false} />
           </label>
@@ -297,6 +318,7 @@ export function ProxyView(props: {
           <table>
             <thead>
               <tr>
+                <th className="label-col" />
                 <th>#</th>
                 <th>Method</th>
                 <th>URL</th>
@@ -308,7 +330,7 @@ export function ProxyView(props: {
             <tbody>
               {rows.length === 0 ? (
                 <tr className="empty-row">
-                  <td colSpan={6} className="empty">
+                  <td colSpan={HISTORY_COLUMNS} className="empty">
                     {props.history.length === 0
                       ? '履歴はまだありません。Open Browser から開くか、上部の待受アドレスへプロキシを向けたクライアントから送ってください。'
                       : '条件に一致する履歴はありません。'}
@@ -317,15 +339,19 @@ export function ProxyView(props: {
               ) : (
                 <>
                   <tr className="spacer" aria-hidden="true">
-                    <td colSpan={6} style={{ height: windowStart * ROW_HEIGHT }} />
+                    <td colSpan={HISTORY_COLUMNS} style={{ height: windowStart * ROW_HEIGHT }} />
                   </tr>
                   {visibleRows.map((item) => (
                     <tr
                       key={item.id}
                       data-id={item.id}
-                      className={displayed?.id === item.id ? 'selected' : ''}
+                      className={`${displayed?.id === item.id ? 'selected' : ''}${item.label ? ` label-${item.label}` : ''}`}
+                      title={item.note || undefined}
                       onClick={() => setSelectedId(item.id)}
                     >
+                      <td className="label-cell">
+                        <span className={item.label ? `history-dot ${item.label}` : 'history-dot'} />
+                      </td>
                       <td>{item.id}</td>
                       <td>{item.method}</td>
                       <td className="url" title={item.url}>
@@ -340,7 +366,7 @@ export function ProxyView(props: {
                     </tr>
                   ))}
                   <tr className="spacer" aria-hidden="true">
-                    <td colSpan={6} style={{ height: (rows.length - windowEnd) * ROW_HEIGHT }} />
+                    <td colSpan={HISTORY_COLUMNS} style={{ height: (rows.length - windowEnd) * ROW_HEIGHT }} />
                   </tr>
                 </>
               )}
@@ -385,6 +411,12 @@ export function ProxyView(props: {
             onOpenLog={() => void openLog()}
             onSaveLog={() => void saveLog()}
             saving={saving}
+            onLabel={(label) => {
+              if (!menu.item) return
+              const id = menu.item.id
+              setMenu(null)
+              void props.onAnnotate(id, { label })
+            }}
             onClearHistory={() => {
               setMenu(null)
               void props.onClearHistory().catch((error: unknown) => {
@@ -416,6 +448,19 @@ export function ProxyView(props: {
                   </button>
                 </div>
               )}
+              <div className="label-choices" role="group" aria-label="色ラベル">
+                {HISTORY_LABELS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    className={`label-swatch ${color}${displayed.label === color ? ' active' : ''}`}
+                    aria-label={HISTORY_LABEL_NAMES[color]}
+                    aria-pressed={displayed.label === color}
+                    title={displayed.label === color ? `${HISTORY_LABEL_NAMES[color]}を外す` : HISTORY_LABEL_NAMES[color]}
+                    onClick={() => void props.onAnnotate(displayed.id, { label: displayed.label === color ? '' : color })}
+                  />
+                ))}
+              </div>
               <button type="button" onClick={() => void sendRow(displayed.id, 'repeater')}>
                 Send to Repeater
               </button>
@@ -426,6 +471,21 @@ export function ProxyView(props: {
                 Send to Race
               </button>
             </div>
+            <label className="history-note">
+              メモ
+              <textarea
+                value={noteDraft}
+                maxLength={NOTE_LIMIT}
+                rows={2}
+                spellCheck={false}
+                placeholder="この通信のメモ"
+                onChange={(event) => setNoteDraft(event.target.value)}
+                onBlur={() => {
+                  if (noteDraft === displayed.note) return
+                  void props.onAnnotate(displayed.id, { note: noteDraft })
+                }}
+              />
+            </label>
             {displayed.error ? <p className="note">{displayed.error}</p> : null}
             {showSocket ? (
               <div className="ws-log" ref={socketLogRef} aria-label="WebSocket messages">
@@ -592,6 +652,7 @@ function HistoryMenu(props: {
   onOpenLog: () => void
   onSaveLog: () => void
   saving: boolean
+  onLabel: (label: HistoryLabel | '') => void
   onClearHistory: () => void
 }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -648,6 +709,22 @@ function HistoryMenu(props: {
       <button type="button" role="menuitem" disabled={!props.menu.item} onClick={() => props.onCopyPart('both')}>
         Copy request & response
       </button>
+      <div className="label-menu" role="group" aria-label="色ラベル">
+        {HISTORY_LABELS.map((color) => (
+          <button
+            key={color}
+            type="button"
+            className={`label-swatch ${color}${props.menu.item?.label === color ? ' active' : ''}`}
+            aria-label={HISTORY_LABEL_NAMES[color]}
+            disabled={!props.menu.item}
+            title={HISTORY_LABEL_NAMES[color]}
+            onClick={() => props.onLabel(color)}
+          />
+        ))}
+        <button type="button" disabled={!props.menu.item?.label} onClick={() => props.onLabel('')}>
+          外す
+        </button>
+      </div>
       <button type="button" role="menuitem" disabled={props.saving} onClick={props.onOpenLog}>
         Open log
       </button>

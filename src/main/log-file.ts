@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises'
 import { extname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { requestUrl } from '../shared/request-url.js'
-import type { ExchangeDetail } from '../shared/types.js'
+import { historyLabel, historyNote, type ExchangeDetail } from '../shared/types.js'
 
 export const LOG_FILE_LIMIT = 64 * 1024 * 1024
 
@@ -71,7 +71,9 @@ async function writeSqliteLog(filePath: string, items: Iterable<ExchangeDetail>,
         error TEXT,
         request_text TEXT NOT NULL,
         response_text TEXT NOT NULL,
-        read_only INTEGER NOT NULL
+        read_only INTEGER NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT ''
       );
       CREATE INDEX exchanges_id ON exchanges(id);
       CREATE INDEX exchanges_url ON exchanges(url);
@@ -82,8 +84,8 @@ async function writeSqliteLog(filePath: string, items: Iterable<ExchangeDetail>,
     meta.run('saved_at', savedAt)
     const insert = db.prepare(`
       INSERT INTO exchanges (
-        position, id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        position, id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only, label, note
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     db.exec('BEGIN')
     let position = 0
@@ -102,6 +104,8 @@ async function writeSqliteLog(filePath: string, items: Iterable<ExchangeDetail>,
         item.requestText,
         item.responseText,
         item.readOnly ? 1 : 0,
+        historyLabel(item.label),
+        historyNote(item.note),
       )
       position += 1
     }
@@ -203,8 +207,12 @@ async function readSqliteLog(filePath: string): Promise<LogData> {
     const metaRows = db.prepare('SELECT key, value FROM meta').all() as Array<{ key: string; value: string }>
     const meta = new Map(metaRows.map((row) => [row.key, row.value]))
     if (meta.get('kind') !== 'webproxy-log' || meta.get('version') !== '1') throw new Error('ログの形式が正しくありません')
+    const names = new Set(
+      (db.prepare('PRAGMA table_info(exchanges)').all() as Array<{ name?: string }>).map((column) => column.name),
+    )
+    const marks = names.has('label') && names.has('note') ? ', label, note' : ''
     const rows = db.prepare(`
-      SELECT id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only
+      SELECT id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only${marks}
       FROM exchanges
       ORDER BY position ASC
     `).all()
@@ -229,6 +237,8 @@ function sqliteItem(value: unknown): unknown {
     requestText: row.request_text,
     responseText: row.response_text,
     readOnly: row.read_only === 1,
+    label: row.label,
+    note: row.note,
   }
 }
 
@@ -259,6 +269,8 @@ function logItem(value: unknown): ExchangeDetail {
     requestText: row.requestText,
     responseText: row.responseText,
     readOnly: row.readOnly === true,
+    label: historyLabel(row.label),
+    note: historyNote(row.note),
   }
 }
 

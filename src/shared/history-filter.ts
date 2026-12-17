@@ -1,5 +1,5 @@
 import { urlInScope, type ScopeSettings } from './scope.js'
-import type { HistorySummary } from './types.js'
+import type { HistoryLabel, HistorySummary } from './types.js'
 
 export type HistoryFilter = {
   scopeOnly: boolean
@@ -7,10 +7,14 @@ export type HistoryFilter = {
   status: string
   extension: string
   mime: string
+  label: '' | HistoryLabel | 'none'
 }
 
 export function matchesSummary(item: HistorySummary, filter: HistoryFilter, scope: ScopeSettings): boolean {
   if (filter.scopeOnly && !urlInScope(item.url, scope)) return false
+  if (filter.label === 'none') {
+    if (item.label) return false
+  } else if (filter.label && item.label !== filter.label) return false
   if (!includesToken(item.method.toLowerCase(), tokens(filter.method))) return false
   if (!statusMatches(item.status, filter.status)) return false
   if (!extensionMatches(item.url, filter.extension)) return false

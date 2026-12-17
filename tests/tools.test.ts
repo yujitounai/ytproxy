@@ -18,6 +18,8 @@ function row(extra: Partial<HistorySummary> = {}): HistorySummary {
     protocol: 'HTTP/1.1',
     contentType: 'text/javascript; charset=utf-8',
     error: null,
+    label: '',
+    note: '',
     ...extra,
   }
 }
@@ -88,7 +90,7 @@ describe('match and replace', () => {
 })
 
 describe('history filter', () => {
-  const filter = { scopeOnly: false, method: '', status: '', extension: '', mime: '' }
+  const filter = { scopeOnly: false, method: '', status: '', extension: '', mime: '', label: '' as const }
 
   it('matches method, status class, extension, and mime', () => {
     expect(matchesSummary(row(), { ...filter, method: 'get, POST' }, openScope)).toBe(true)
@@ -106,6 +108,13 @@ describe('history filter', () => {
     expect(matchesSummary(row({ url: 'https://kept.example/' }), { ...filter, scopeOnly: true }, scope)).toBe(true)
     expect(matchesSummary(row(), { ...filter, scopeOnly: true }, scope)).toBe(false)
     expect(matchesSummary(row(), { ...filter, scopeOnly: true }, openScope)).toBe(true)
+  })
+
+  it('filters by color label', () => {
+    expect(matchesSummary(row({ label: 'red' }), { ...filter, label: 'red' }, openScope)).toBe(true)
+    expect(matchesSummary(row({ label: 'blue' }), { ...filter, label: 'red' }, openScope)).toBe(false)
+    expect(matchesSummary(row(), { ...filter, label: 'none' }, openScope)).toBe(true)
+    expect(matchesSummary(row({ label: 'red' }), { ...filter, label: 'none' }, openScope)).toBe(false)
   })
 
   it('reads the content type from the response header block', () => {
