@@ -1,6 +1,7 @@
 appId: com.yujitounai.ytproxy
 productName: ytProxy
 asar: false
+afterPack: build/after-pack.cjs
 directories:
   output: release
 files:
