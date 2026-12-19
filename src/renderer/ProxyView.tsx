@@ -524,6 +524,7 @@ export function ProxyView(props: {
                 <MessagePane
                   text={side === 'request' ? openDetail.requestText : openDetail.responseText}
                   readOnly={false}
+                  searchable
                   resetKey={`${openDetail.id}:${side}:${detailStamp}`}
                 />
               )
@@ -613,7 +614,7 @@ function MessagePair(props: { request: string; response: string; requestKey: str
     <div className="message-pair" ref={pairRef}>
       <section className="message-half" style={paneStyle(ratio)}>
         <h3>Request</h3>
-        <MessagePane text={props.request} readOnly={false} resetKey={props.requestKey} />
+        <MessagePane text={props.request} readOnly={false} searchable resetKey={props.requestKey} />
       </section>
       <div
         className="message-split"
@@ -634,7 +635,7 @@ function MessagePair(props: { request: string; response: string; requestKey: str
       />
       <section className="message-half" style={paneStyle(1 - ratio)}>
         <h3>Response</h3>
-        <MessagePane text={props.response} readOnly={false} resetKey={props.responseKey} />
+        <MessagePane text={props.response} readOnly={false} searchable resetKey={props.responseKey} />
       </section>
     </div>
   )
