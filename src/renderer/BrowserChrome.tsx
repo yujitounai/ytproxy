@@ -4,7 +4,9 @@ import type { BrowserTab } from '@shared/types'
 export function BrowserChrome() {
   const [tabs, setTabs] = useState<BrowserTab[]>([])
   const [draft, setDraft] = useState('')
+  const [editing, setEditing] = useState(false)
   const active = tabs.find((tab) => tab.active) ?? tabs[0]
+  const currentUrl = active?.url && active.url !== 'about:blank' ? active.url : ''
 
   useEffect(() => {
     const api = window.webproxy
@@ -17,9 +19,15 @@ export function BrowserChrome() {
   }, [])
 
   useEffect(() => {
-    if (document.activeElement?.id === 'browser-url') return
-    setDraft(active?.url && active.url !== 'about:blank' ? active.url : '')
-  }, [active?.id, active?.url])
+    setEditing(false)
+    setDraft(currentUrl)
+  }, [active?.id])
+
+  useEffect(() => {
+    // 入力中だけ、打っている文字を残す。送信後やリダイレクト後は、今のページの URL に合わせる。
+    if (editing) return
+    setDraft(currentUrl)
+  }, [currentUrl])
 
   function go(url: string) {
     void window.webproxy?.browser({ type: 'navigate', url })
@@ -46,6 +54,7 @@ export function BrowserChrome() {
         className="omnibox"
         onSubmit={(event) => {
           event.preventDefault()
+          setEditing(false)
           go(draft)
         }}
       >
@@ -63,7 +72,14 @@ export function BrowserChrome() {
           value={draft}
           spellCheck={false}
           placeholder="https://"
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => {
+            setEditing(true)
+            setDraft(event.target.value)
+          }}
+          onBlur={() => {
+            setEditing(false)
+            setDraft(currentUrl)
+          }}
         />
         <button type="button" onClick={() => void window.webproxy?.browser({ type: 'devtools' })}>
           DevTools

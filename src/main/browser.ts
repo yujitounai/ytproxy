@@ -91,15 +91,20 @@ export function createBrowser(host: BrowserHost) {
     contents.on('will-redirect', (event, url) => {
       if (!isAllowedUrl(url)) event.preventDefault()
     })
-    const refresh = () => {
+    const refresh = (url?: string) => {
       tab.title = contents.getTitle()
-      tab.url = contents.getURL() || tab.url
+      const next = url || contents.getURL()
+      if (next) tab.url = next
       publish()
     }
-    contents.on('page-title-updated', refresh)
-    contents.on('did-navigate', refresh)
-    contents.on('did-navigate-in-page', refresh)
-    contents.on('page-favicon-updated', refresh)
+    contents.on('page-title-updated', () => refresh())
+    contents.on('did-navigate', (_event, url) => refresh(url))
+    contents.on('did-navigate-in-page', (_event, url) => refresh(url))
+    contents.on('did-redirect-navigation', (details) => {
+      if (!details.isMainFrame || !isAllowedUrl(details.url)) return
+      refresh(details.url)
+    })
+    contents.on('page-favicon-updated', () => refresh())
     // Electron は認証ダイアログを出さず、要求をそのままキャンセルする。
     contents.on('login', (event, details, authInfo, callback) => {
       event.preventDefault()
