@@ -156,6 +156,7 @@ async function writeJsonLog(filePath: string, items: Iterable<ExchangeDetail>, s
 function readJsonLog(filePath: string): LogData {
   const text = readFileSync(filePath, 'utf8')
   if (extname(filePath).toLowerCase() !== '.jsonl') return readJsonDocument(text)
+  if (text.trim() === '') return { savedAt: null, items: [] }
   try {
     return readJsonDocument(text)
   } catch (error) {
@@ -171,17 +172,31 @@ function readJsonDocument(text: string): LogData {
 }
 
 function readJsonLines(text: string): LogData {
+  const lines = text.split(/\r?\n/)
+  const complete = text.endsWith('\n')
+  // 追記中のファイルは、末尾の 1 行が書きかけのことがある。その行だけ読み飛ばす。
+  const last = lines.reduce((at, line, index) => (line.trim() === '' ? at : index), -1)
+  const positions = new Map<number, number>()
   const items: ExchangeDetail[] = []
-  for (const line of text.split(/\r?\n/)) {
-    if (line.trim() === '') continue
+  lines.forEach((line, index) => {
+    if (line.trim() === '') return
     let parsed: unknown
     try {
       parsed = JSON.parse(line)
     } catch {
+      if (!complete && index === last && items.length > 0) return
       throw new Error('ログの形式が正しくありません')
     }
-    items.push(logItem(jsonlItem(parsed)))
-  }
+    const item = logItem(jsonlItem(parsed))
+    // 通信は進行に合わせて何度も書かれる。同じ ID は最後の行を採る。
+    const at = positions.get(item.id)
+    if (at === undefined) {
+      positions.set(item.id, items.length)
+      items.push(item)
+    } else {
+      items[at] = item
+    }
+  })
   if (items.length === 0) throw new Error('ログの形式が正しくありません')
   return { savedAt: null, items }
 }
@@ -204,6 +219,7 @@ async function readSqliteLog(filePath: string): Promise<LogData> {
   const { DatabaseSync } = await import('node:sqlite')
   const db = new DatabaseSync(filePath, { readOnly: true })
   try {
+    db.exec('PRAGMA busy_timeout = 2000')
     const metaRows = db.prepare('SELECT key, value FROM meta').all() as Array<{ key: string; value: string }>
     const meta = new Map(metaRows.map((row) => [row.key, row.value]))
     if (meta.get('kind') !== 'webproxy-log' || meta.get('version') !== '1') throw new Error('ログの形式が正しくありません')

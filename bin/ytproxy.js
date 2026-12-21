@@ -16,7 +16,7 @@ async function main() {
   const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   const result = await cli.run(process.argv.slice(2), version)
   process.exitCode = result.exit
-  process.stdout.write(JSON.stringify(result.body) + '\n')
+  if (!result.printed) process.stdout.write(JSON.stringify(result.body) + '\n')
 }
 
 main().catch(() => fail('CLI_ERROR', 'CLI の実行中に予期しないエラーが発生しました'))

@@ -15,6 +15,7 @@ export type SessionLog = {
   count(): number
   maxId(): number
   summaries(): HistorySummary[]
+  summary(id: number): HistorySummary | null
   annotate(id: number, patch: { label?: HistoryLabel | ''; note?: string }): HistorySummary | null
   search(text: string): HistoryHit[]
   get(id: number): ExchangeDetail | null
@@ -73,6 +74,11 @@ export function openSessionLog(filePath: string): SessionLog {
       read_only = excluded.read_only,
       content_type = excluded.content_type
   `)
+  const summaryOneStmt = db.prepare(`
+    SELECT id, source, method, url, status, length, protocol, error, content_type, label, note
+    FROM exchanges
+    WHERE id = ?
+  `)
   const annotateStmt = db.prepare('UPDATE exchanges SET label = ?, note = ? WHERE id = ?')
   const summaryStmt = db.prepare(`
     SELECT id, source, method, url, status, length, protocol, error, content_type, label, note
@@ -126,6 +132,10 @@ export function openSessionLog(filePath: string): SessionLog {
         historyLabel(detail.label),
         historyNote(detail.note),
       )
+    },
+    summary(id) {
+      const row = summaryOneStmt.get(id)
+      return row ? toSummary(asRow(row)) : null
     },
     annotate(id, patch) {
       const current = this.get(id)

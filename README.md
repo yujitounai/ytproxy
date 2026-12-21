@@ -6,8 +6,8 @@
 
 ## 保存ログ用 CLI
 
-配布アプリを起動すると、ターミナルから `ytproxy` を使えます。CLI はアプリに同梱され、Node.js はアプリ本体を使うので別途インストールしません。アプリ内の起動口は `Contents/MacOS/ytproxy-cli` で、Windows では exe の隣の `ytproxy.cmd` です。起動のたびに `ytproxy` の参照先を更新します。`/usr/local/bin` と Homebrew の bin に置けないときは、`~/bin` を作り、`~/.zprofile` と `~/.zshrc` にそのディレクトリを足します。Windows ではユーザーの Path に足します。新しいターミナルから有効です。
-リポジトリで使うときは Node.js 24 以上で `npm run build:cli` を実行し、`./bin/ytproxy.js` を呼びます。Electron の起動と常駐サービスは不要です。`log` はファイルを読むだけで、ネットワークへは出ません。`send` は指定した URL へ 1 件送り、その結果をログへ足します。
+配布アプリを初めて起動すると、ターミナルから `ytproxy` を使えるようにするか確認します。「インストール」を選ぶと、アプリが `/usr/local/bin` と Homebrew の bin のうち書ける所へ、`ytproxy` へのリンクを作ります。どちらにも置けないときは `~/bin` を作り、使っているシェルの設定ファイルの末尾に PATH を追記します(zsh は `~/.zprofile` と `~/.zshrc`、bash は `~/.bash_profile` と `~/.bashrc`)。それ以外のシェルは書き換えず、`~/bin/ytproxy` のフルパスを画面に出します。Windows ではユーザーの Path に足します。「しない」を選ぶと何も書き換えません。選んだ内容はアプリのデータフォルダの `cli-install.json` に残ります。変えるときはこのファイルを消して再起動してください。インストールを選んだ場合は、起動のたびに `ytproxy` の参照先を更新します。CLI はアプリに同梱され、Node.js はアプリ本体を使うので別途インストールしません。アプリ内の起動口は `Contents/MacOS/ytproxy-cli` で、Windows では exe の隣の `ytproxy.cmd` です。新しいターミナルから有効です。
+リポジトリで使うときは Node.js 24 以上で `npm run build:cli` を実行し、`./bin/ytproxy.js` を呼びます。Electron の起動と常駐サービスは不要です。`log` はファイルを読むだけで、ネットワークへは出ません。`send` は指定した URL へ 1 件送り、その結果をログへ足します。`listen` は CLI が待受し、通った通信をログへ残します。
 引数、JSON、終了コードの一覧は [docs/cli.md](docs/cli.md) です。エージェントからは次のように実行します。
 
 ```sh
@@ -19,6 +19,7 @@ ytproxy --version
 ./bin/ytproxy.js log show 7 --file session.sqlite3
 ./bin/ytproxy.js log stats --file session.json --method GET --status 200
 ./bin/ytproxy.js send --url http://127.0.0.1:8080/ --request request.txt --log agent.json --scope scope.json
+./bin/ytproxy.js listen --log agent.jsonl --port 8080
 ```
 
 - GUI の Save log で保存した JSON と SQLite（.sqlite、.sqlite3、.db）を読み取ります。Open log は `.jsonl` も開けます。中身が Save log と同じ JSON ならそのまま、1 行 1 件の JSONL なら各行を 1 件の通信として読みます。GUI の Open log と CLI は全件をメモリに読み込むため、読み込み上限は 64 MiB です。ページ指定は出力量を制限します。
@@ -30,6 +31,7 @@ ytproxy --version
 - `INVALID_URL` と `INVALID_SCOPE` は終了コード 2 です。`LOG_BUSY` は同じログがロック中のため、送信前に中止したことを示します。異常終了で `.lock` が残った場合は、そのログを使うプロセスがすべて終了したことを確認してからロックファイルを取り除いてください。
 - `LOG_WRITE_FAILED` で `data.persisted` が false の場合、送信処理後に保存が失敗しています。履歴 ID は null です。処理が重複するおそれがあるため自動再送しないでください。保存後に 64 MiB を超える場合も元のログを維持します。保存先を確保できず送信前に中止した場合は `data` を返しません。
 - `send` は `--request` のテキストを、Repeater と同じ経路で 1 件送ります。`--scope` は必須です。Scope の外なら接続せず、ログにも残しません。届いた通信と接続失敗は `--log` の末尾へ足します。ログが無いときは新しく作ります。ID は既存の最大値の次です。上流の証明書検証は既定で有効です。検証を外すときだけ `--insecure` を付けます。
+- `listen` は CLI 自身が待受し、通った通信を `--log` へ 1 件ずつ足します。ログは `.jsonl` か `.sqlite3`(`.sqlite`、`.db`)で、`.json` は指定できません(`UNSUPPORTED_LOG`、終了コード 2)。ログが 64 MiB に達すると記録だけを止め、標準エラーへ知らせます。開始できると待受の JSON を 1 行出します。クライアントはその `host` と `port` をプロキシにします。止めるまで記録し、止めたあともファイルは残ります。CA はアプリと同じ場所を使い、秘密鍵は出しません。ループバック以外で待つときは `--allow-remote` が必要です。
 
 ## 画面
 

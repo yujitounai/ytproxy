@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app, BrowserWindow, dialog, ipcMain, utilityProcess, type UtilityProcess } from 'electron'
 import { loadCertificateAuthority } from './ca.js'
-import { addWindowsUserPath, installPackagedCli, readMacPathFiles } from './cli-command.js'
+import { addWindowsUserPath, installPackagedCli, readCliChoice, readMacPathFiles, writeCliChoice } from './cli-command.js'
 import { readProxyLog, writeProxyLog } from './log-file.js'
 import { readSettings, writeSettings } from './settings-file.js'
 import { discardSession, openSessionLog, type SessionLog } from './session-log.js'
@@ -14,7 +14,7 @@ import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type
 import type { SendGroupResponse } from '../shared/group-send.js'
 import { prepareGroup, type SendGroupMode } from '../shared/group-send.js'
 import { belongsToHistory } from '../proxy/history-generation.js'
-import { historyLabel, historyNote, historySummary, type AppState, type BrowserCommand, type HistoryLabel, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent, type WebSocketLog } from '../shared/types.js'
+import { historyLabel, historyNote, historySummary, type AppState, type BrowserCommand, type HistoryLabel, type HistorySummary, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent, type WebSocketLog } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -280,11 +280,11 @@ function onChild(message: ChildMessage): void {
   if (message.type === 'exchange') {
     raiseHistoryId(message.detail.id)
     if (!belongsToHistory(message.generation, historyGeneration)) return
-    let stored = null as ReturnType<SessionLog['get']>
+    let stored: HistorySummary | null = null
     try {
       if (session) {
         session.upsert(message.detail)
-        stored = session.get(message.detail.id)
+        stored = session.summary(message.detail.id)
       }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : '履歴の保存に失敗しました'
@@ -295,7 +295,7 @@ function onChild(message: ChildMessage): void {
     } catch (cause) {
       console.error('[passive-scan]', cause)
     }
-    broadcast({ type: 'exchange', summary: historySummary(stored ?? message.detail) })
+    broadcast({ type: 'exchange', summary: stored ?? historySummary(message.detail) })
     return
   }
   if (message.type === 'websocket') {
@@ -381,8 +381,34 @@ function deadSessionFile(name: string): boolean {
   }
 }
 
-function installCli(): void {
+async function installCli(): Promise<void> {
   if (!app.isPackaged) return
+  const choiceFile = join(app.getPath('userData'), 'cli-install.json')
+  let choice = readCliChoice(choiceFile)
+  if (choice === null) {
+    // 端末の設定を書き換えるので、初回だけ確認する。選んだ内容は覚えておく。
+    const box = {
+      type: 'question' as const,
+      title: 'ytProxy CLI',
+      message: 'ターミナルから ytproxy を使えるようにしますか？',
+      detail:
+        process.platform === 'win32'
+          ? 'ytproxy.cmd を PATH 上のディレクトリへ置きます。置けないときは %USERPROFILE%\\bin を作り、ユーザーの Path に追加します。'
+          : '/usr/local/bin などの PATH 上のディレクトリに、ytproxy へのリンクを作ります。置けないときは ~/bin を作り、使っているシェルの設定ファイル(zsh は ~/.zprofile と ~/.zshrc、bash は ~/.bash_profile と ~/.bashrc)の末尾に PATH を追記します。\n\n「しない」を選ぶと何も書き換えません。あとで変える場合は、アプリのデータフォルダの cli-install.json を消して再起動してください。',
+      buttons: ['インストール', 'しない'],
+      defaultId: 0,
+      cancelId: 1,
+    }
+    const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
+    const answer = parent ? await dialog.showMessageBox(parent, box) : await dialog.showMessageBox(box)
+    choice = answer.response === 0 ? 'install' : 'skip'
+    try {
+      writeCliChoice(choiceFile, choice)
+    } catch (cause) {
+      console.error('[webproxy] cli', cause)
+    }
+  }
+  if (choice !== 'install') return
   try {
     const installed = installPackagedCli({
       platform: process.platform,
@@ -390,10 +416,12 @@ function installCli(): void {
       resourcesPath: process.resourcesPath,
       userData: app.getPath('userData'),
       home: app.getPath('home'),
+      shell: process.env.SHELL ?? (process.platform === 'darwin' ? '/bin/zsh' : ''),
       pathDirs: process.platform === 'win32' ? (process.env.PATH ?? '').split(';').filter(Boolean) : readMacPathFiles(),
     })
     cliCommand = installed.command
     if (process.platform === 'win32' && installed.pathDir && !installed.onPath) addWindowsUserPath(installed.pathDir)
+    publishState()
   } catch (cause) {
     console.error('[webproxy] cli', cause)
   }
@@ -418,11 +446,11 @@ app.whenReady().then(() => {
   if (saved.passiveScan) passive.setEnabled(true)
   liveHost = saved.host
   intercept = { requests: saved.interceptRequests, responses: saved.interceptResponses }
-  installCli()
   void boot().catch((cause: unknown) => {
     proxyUnavailable(cause instanceof Error ? cause.message : '起動に失敗しました')
   })
   createMainWindow()
+  void installCli()
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createMainWindow()
   })

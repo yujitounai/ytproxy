@@ -479,6 +479,7 @@ export function ProxyView(props: {
                 rows={2}
                 spellCheck={false}
                 placeholder="この通信のメモ"
+                onFocus={() => setSelectedId(displayed.id)}
                 onChange={(event) => setNoteDraft(event.target.value)}
                 onBlur={() => {
                   if (noteDraft === displayed.note) return

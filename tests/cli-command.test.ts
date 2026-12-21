@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { absoluteLauncher, ensureShellPath, installPackagedCli, macPathCandidates, mergeWindowsPath, ownedLauncher, parseRegPath, placeWindowsCommand } from '../src/main/cli-command.js'
+import { absoluteLauncher, ensureShellPath, installPackagedCli, macPathCandidates, mergeWindowsPath, ownedLauncher, parseRegPath, placeWindowsCommand, readCliChoice, writeCliChoice } from '../src/main/cli-command.js'
 
 const dirs: string[] = []
 function scratch() {
@@ -37,6 +37,7 @@ it('links ytproxy into a writable terminal directory without changing the shell 
     resourcesPath: resources,
     userData,
     home,
+    shell: '/bin/zsh',
     pathDirs: [pathDir],
   })
   expect(installed).toEqual({ command: 'ytproxy', onPath: true, pathDir })
@@ -56,12 +57,13 @@ it('keeps a foreign command and adds the home bin to new shells once', () => {
     resourcesPath: resources,
     userData,
     home,
+    shell: '/bin/zsh',
     pathDirs: [pathDir],
   }
   expect(installPackagedCli(input)).toMatchObject({ command: 'ytproxy', onPath: false, pathDir: join(home, 'bin') })
   expect(readlinkSync(join(pathDir, 'ytproxy'))).toBe('/opt/custom/ytproxy')
   const profile = readFileSync(join(home, '.zprofile'), 'utf8')
-  expect(profile).toContain(`export PATH="${join(home, 'bin')}:$PATH"`)
+  expect(profile).toContain(`export PATH="$PATH:${join(home, 'bin')}"`)
   expect(installPackagedCli(input))
   expect(readFileSync(join(home, '.zprofile'), 'utf8')).toBe(profile)
 })
@@ -76,6 +78,7 @@ it('replaces an older app symlink and leaves another program in place', () => {
     resourcesPath: resources,
     userData,
     home,
+    shell: '/bin/zsh',
     pathDirs: [pathDir],
   })
   expect(installed.onPath).toBe(true)
@@ -121,4 +124,41 @@ it('starts the bundled launcher through a symlink', () => {
   expect(status).toBe(0)
   expect(readFileSync(out, 'utf8')).toBe(`1\n${mac}/../Resources/app/bin/ytproxy.js\n--version\n`)
   expect(lstatSync(join(link, 'ytproxy')).isSymbolicLink()).toBe(true)
+})
+
+it('writes the startup files of the shell in use, and none for an unknown shell', () => {
+  const base = (root: string, shell: string) => {
+    const { resources, userData, home, pathDir } = layout(root)
+    symlinkSync('/opt/custom/ytproxy', join(pathDir, 'ytproxy'))
+    return {
+      home,
+      input: { platform: 'darwin' as const, execPath: '/Applications/ytProxy.app/Contents/MacOS/ytProxy', resourcesPath: resources, userData, home, shell, pathDirs: [pathDir] },
+    }
+  }
+  const bash = base(scratch(), '/bin/bash')
+  expect(installPackagedCli(bash.input)).toMatchObject({ command: 'ytproxy', pathDir: join(bash.home, 'bin') })
+  expect(existsSync(join(bash.home, '.bash_profile'))).toBe(true)
+  expect(existsSync(join(bash.home, '.zshrc'))).toBe(false)
+
+  const fish = base(scratch(), '/opt/homebrew/bin/fish')
+  expect(installPackagedCli(fish.input)).toEqual({ command: join(fish.home, 'bin', 'ytproxy'), onPath: false, pathDir: null })
+  expect(existsSync(join(fish.home, '.zshrc'))).toBe(false)
+  expect(existsSync(join(fish.home, '.zprofile'))).toBe(false)
+})
+
+it('appends the PATH entry and escapes shell characters in the directory', () => {
+  const text = ensureShellPath('alias a=b', '/Users/a$b/`x`"y"/bin')
+  expect(text).toContain('export PATH="$PATH:/Users/a\\$b/\\`x\\`\\"y\\"/bin"')
+  expect(text?.startsWith('alias a=b\n')).toBe(true)
+})
+
+it('remembers whether the user agreed to install the CLI', () => {
+  const file = join(scratch(), 'data', 'cli-install.json')
+  expect(readCliChoice(file)).toBeNull()
+  writeCliChoice(file, 'skip')
+  expect(readCliChoice(file)).toBe('skip')
+  writeCliChoice(file, 'install')
+  expect(readCliChoice(file)).toBe('install')
+  writeFileSync(file, '{"choice":"maybe"}')
+  expect(readCliChoice(file)).toBeNull()
 })

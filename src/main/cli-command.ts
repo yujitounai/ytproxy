@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { accessSync, chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 const MARK_START = '# >>> ytProxy CLI >>>'
 const MARK_END = '# <<< ytProxy CLI <<<'
@@ -77,8 +77,33 @@ export function parseRegPath(output: string): { type: 'REG_SZ' | 'REG_EXPAND_SZ'
 export function ensureShellPath(current: string, dir: string): string | null {
   if (current.includes(MARK_START)) return null
   const prefix = current.length === 0 || current.endsWith('\n') ? current : `${current}\n`
-  const quoted = dir.replaceAll('\\', '\\\\').replaceAll('"', '\\"')
-  return `${prefix}${MARK_START}\nexport PATH="${quoted}:$PATH"\n${MARK_END}\n`
+  // 既存のコマンドより優先させないよう、PATH の末尾へ足す。
+  const quoted = dir.replace(/[\\"$`]/g, '\\$&')
+  return `${prefix}${MARK_START}\nexport PATH="$PATH:${quoted}"\n${MARK_END}\n`
+}
+
+// 使っているシェルの設定ファイルだけを書く。分からないシェルには触れない。
+export function shellStartupFiles(shell: string, home: string): string[] {
+  const name = basename(shell)
+  if (name === 'zsh') return [join(home, '.zprofile'), join(home, '.zshrc')]
+  if (name === 'bash') return [join(home, '.bash_profile'), join(home, '.bashrc')]
+  return []
+}
+
+export type CliChoice = 'install' | 'skip'
+
+export function readCliChoice(file: string): CliChoice | null {
+  try {
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as { choice?: unknown }
+    return parsed.choice === 'install' || parsed.choice === 'skip' ? parsed.choice : null
+  } catch {
+    return null
+  }
+}
+
+export function writeCliChoice(file: string, choice: CliChoice): void {
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify({ choice }) + '\n', { mode: 0o600 })
 }
 
 export function installPackagedCli(input: {
@@ -87,6 +112,7 @@ export function installPackagedCli(input: {
   resourcesPath: string
   userData: string
   home: string
+  shell: string
   pathDirs: string[]
 }): CliInstall {
   const script = join(input.resourcesPath, 'app', 'bin', 'ytproxy.js')
@@ -106,7 +132,10 @@ export function installPackagedCli(input: {
   mkdirSync(homeBin, { recursive: true, mode: 0o755 })
   if (place(homeBin) !== 'linked') return { command: launcher, onPath: false, pathDir: null }
   if (input.platform !== 'win32') {
-    for (const file of [join(input.home, '.zprofile'), join(input.home, '.zshrc')]) {
+    const files = shellStartupFiles(input.shell, input.home)
+    // 設定を書けないシェルでは PATH に載せず、フルパスで案内する。
+    if (files.length === 0) return { command: join(homeBin, name), onPath: false, pathDir: null }
+    for (const file of files) {
       const current = existsSync(file) ? readFileSync(file, 'utf8') : ''
       const next = ensureShellPath(current, homeBin)
       if (next !== null) writeFileSync(file, next, { mode: 0o644 })

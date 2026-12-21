@@ -15,7 +15,7 @@ npm run build:cli
 
 このあとの例は `ytproxy` と書きます。リポジトリでは `./bin/ytproxy.js` に読み替えます。
 
-`log` はファイルを読むだけで、ネットワークへは出ません。`send` は待受プロキシを起動せず、指定した URL へ直接 1 件送ります。GUI の一時履歴は使いません。記録先は `--log` で指定した Save log と同じ形式のファイルです。
+`log` はファイルを読むだけで、ネットワークへは出ません。`send` は待受プロキシを起動せず、指定した URL へ直接 1 件送ります。`listen` は CLI 自身が待受し、通った通信を `--log` へ残します。GUI の一時履歴は使いません。記録先は `--log` で指定した Save log と同じ形式のファイルです。
 
 ## 共通の応答
 
@@ -56,15 +56,18 @@ npm run build:cli
 | `LOG_READ_FAILED` | 1 | ログの形式が違う、または読み取れない |
 | `INVALID_ID` | 1 | 履歴 ID が 1 未満、整数ではない、重複している、または次の ID を作れない |
 | `OUT_OF_SCOPE` | 1 | Scope の外。接続せず、ログにも残さない |
-| `LOG_BUSY` | 1 | 同じログの `.lock` がある。送信していない |
-| `LOG_WRITE_FAILED` | 1 | 送信前ならログを書いていない。送信後なら `data.persisted` が `false` |
+| `LOG_BUSY` | 1 | 同じログの `.lock` がある。送信も待受もしていない |
+| `LOG_WRITE_FAILED` | 1 | 送信前ならログを書いていない。送信後なら `data.persisted` が `false`。`listen` の開始前なら待受していない |
+| `BIND_FAILED` | 1 | `listen` が待受を開始できなかった |
+| `UNSUPPORTED_LOG` | 2 | `listen` の `--log` が `.jsonl`、`.sqlite3`、`.sqlite`、`.db` ではない |
+| `REMOTE_BIND` | 2 | `listen` の待受がループバック以外で、`--allow-remote` が無い |
 | `SEND_FAILED` | 1 | 接続や応答に失敗した。その記録はログに残っている |
 | `CLI_IMPORT_FAILED` | 1 | CLI 本体を読み込めない。リポジトリでは `npm run build:cli` が必要 |
 | `CLI_ERROR` | 1 | 実行中の想定外の失敗 |
 
 `LOG_WRITE_FAILED` で `data.persisted` が `false` のとき、リクエストは送られています。履歴 ID は `null` です。同じリクエストを自動再送しません。保存前に中止した場合は `data` 自体がありません。
 
-`LOG_BUSY` のあとプロセスが落ちると `ログファイル.lock` が残ります。そのログを使うプロセスがすべて終わっていることを確認してから、ロックファイルだけを消します。
+`LOG_BUSY` のあとプロセスが落ちると `ログファイル.lock` が残ります(エラーメッセージにパスが出ます)。そのログを使うプロセスがすべて終わっていることを確認してから、ロックファイルだけを消します。
 
 ## コマンド一覧
 
@@ -289,7 +292,38 @@ JSON:
 
 SQLite は拡張子 `.sqlite`、`.sqlite3`、`.db` です。どちらも読み込み上限は 64 MiB で、WebSocket のフレームは含みません。握手の HTTP だけが 1 件の履歴になります。拡張子 `.jsonl` は、この JSON を 1 つにしたものか、1 行に 1 件の通信を書いた JSONL として開けます。`send` の出力行 `{"ok":true,"data":...}` も 1 件として読めます。
 
-`send` が足す `source` は `repeater` です。ファイルのモードは `0600` です。
+`send` が足す `source` は `repeater` です。`listen` が残す `source` は `proxy` です。同じ ID の途中経過と完了は 1 件にまとめます。ファイルのモードは `0600` です。
+
+### `ytproxy listen --log FILE`
+
+CLI が待受プロキシを起動し、通った通信をログへ残します。アプリは起動していなくて構いません。すでに同じポートでアプリが待っているときは、続くポートへ移ることがあります。実際の待受は、開始時に出す JSON の `port` です。
+
+```sh
+ytproxy listen --log agent.jsonl --port 8080
+```
+
+| オプション | 必須 | 説明 |
+| --- | --- | --- |
+| `--log` | はい | 記録先。拡張子は `.jsonl` か `.sqlite3`(`.sqlite`、`.db`)。無ければ作成する。あるときは既存の最大 ID の次から続ける。`.json` は指定できない |
+| `--host` | | 待受 IP。省略時は設定ファイル、無ければ `127.0.0.1` |
+| `--port` | | 待受ポート。0 から 65535。省略時は設定ファイル、無ければ `8080`。`0` は空いているポート |
+| `--insecure` | | 上流の証明書検証を外す。省略時は設定ファイルに従い、既定では検証する |
+| `--allow-remote` | | ループバック以外の待受を許可する |
+| `--ca-dir` | | CA と `settings.json` のディレクトリ。省略時はアプリと同じ保存場所 |
+
+開始できると、標準出力へ JSON を 1 行出して待ち続けます。
+
+```json
+{"ok":true,"data":{"host":"127.0.0.1","port":8080,"log":"agent.jsonl","caCert":"/Users/me/Library/Application Support/ytProxy/ca-cert.pem"}}
+```
+
+`caCert` は証明書のパスです。秘密鍵は出しません。HTTPS を見るクライアントは、この CA を信頼するか、プロキシ経由で `http://ytproxy/` から取得します。OS の証明書ストアには入れません。
+
+通信は 1 件ずつログへ足します。`.jsonl` は 1 行に 1 件で、通信の進み具合に合わせて同じ ID が複数行になることがあります。読むときは最後の行を 1 件として扱います。SQLite は同じ ID の行を更新します。開始時に、Save log と同じ JSON で書かれた `.jsonl` は 1 行 1 件へ書き直します。ログが 64 MiB に達すると、それ以降は記録せず標準エラーへ知らせます。プロキシは止めません。
+
+記録中は同じログの `.lock` を持ちます。`send` は `LOG_BUSY` になります。`log list` と `log show` は読めます。止めるときは SIGINT か SIGTERM です。止めたあともログは残ります。Intercept は画面が無いので使いません。Match & Replace は設定ファイルのルールを使います。Scope は記録を絞りません。GUI の履歴と同じく、通った通信をすべて残します。
+
+開始後に保存できなくなったときは、標準エラーへ理由を出して終了コード 1 で止まります。標準出力の開始行は出し直しません。
 
 ## エージェントの手順
 
@@ -299,3 +333,4 @@ SQLite は拡張子 `.sqlite`、`.sqlite3`、`.db` です。どちらも読み�
 4. `SEND_FAILED` は `data.id` を `log show` して原因を読む。
 5. `persisted` が `false` のときは再送しない。
 6. `OUT_OF_SCOPE` の URL は Scope を直すまで送らない。
+7. ブラウザや他のクライアントの通信を残すときは `listen --log` を起動し、開始行の `host` と `port` をクライアントのプロキシにする。止めたあと `log list` と `log show` で読む。

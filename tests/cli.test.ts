@@ -1,5 +1,5 @@
 import http from 'node:http'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -100,3 +100,105 @@ it('sends one request inside scope and appends the exchange, including the cooki
     await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
   }
 })
+
+it.each(['jsonl', 'sqlite3'])('records traffic that passes the listening proxy into a %s log and keeps one row per id', async (ext) => {
+  const hits: string[] = []
+  const server = http.createServer((request, response) => {
+    hits.push(request.url ?? '')
+    response.end('via-proxy')
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('port')
+  const dir = scratch()
+  const log = join(dir, `capture.${ext}`)
+  const caDir = join(dir, 'ca')
+  await writeProxyLog(log, [{ ...row, id: 7, requestText: 'GET /older HTTP/1.1\nHost: example.invalid\n\n', responseText: 'HTTP/1.1 200 OK\n\nold' }], savedAt)
+  const stop = new AbortController()
+  let ready: { host: string; port: number; log: string; caCert: string } | undefined
+  const done = run(
+    ['listen', '--log', log, '--port', '0', '--ca-dir', caDir],
+    '0.5.0',
+    { signal: stop.signal, write: (text) => { ready = JSON.parse(text).data } },
+  )
+  try {
+    await until(() => ready !== undefined)
+    if (!ready) throw new Error('ready')
+    expect(ready.host).toBe('127.0.0.1')
+    expect(ready.port).toBeGreaterThan(0)
+    expect(ready.caCert).toBe(join(caDir, 'ca-cert.pem'))
+    expect(readFileSync(ready.caCert, 'utf8')).toContain('BEGIN CERTIFICATE')
+    const body = await proxyGet(ready.port, address.port, '/echo?q=1')
+    expect(body).toBe('via-proxy')
+    expect(hits).toEqual(['/echo?q=1'])
+    await until(async () => {
+      const shown = await cli('log', 'show', '8', '--file', log)
+      return shown.exit === 0 && !!shown.body.data && 'status' in shown.body.data && shown.body.data.status === 200
+    })
+    const shown = await cli('log', 'show', '8', '--file', log)
+    expect(shown).toMatchObject({
+      exit: 0,
+      body: { data: { id: 8, source: 'proxy', status: 200, url: `http://127.0.0.1:${address.port}/echo?q=1` } },
+    })
+    const text = shown.body && 'data' in shown.body && shown.body.data && 'responseText' in shown.body.data ? String(shown.body.data.responseText) : ''
+    expect(text).toContain('via-proxy')
+    const listed = await cli('log', 'list', '--file', log, '--fields', 'id')
+    expect(listed).toMatchObject({ exit: 0, body: { data: [{ id: 7 }, { id: 8 }], meta: { total: 2 } } })
+    const request = join(dir, 'request.txt')
+    const scope = join(dir, 'scope.json')
+    writeFileSync(request, 'GET /echo HTTP/1.1\nHost: 127.0.0.1\n\n')
+    writeFileSync(scope, JSON.stringify({ enabled: false, rules: [] }))
+    const busy = await cli('send', '--url', `http://127.0.0.1:${address.port}/echo`, '--request', request, '--log', log, '--scope', scope)
+    expect(busy).toMatchObject({ exit: 1, body: { error: { code: 'LOG_BUSY' } } })
+    expect(hits).toEqual(['/echo?q=1'])
+  } finally {
+    stop.abort()
+    expect(await done).toMatchObject({ exit: 0, printed: true })
+    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())))
+  }
+  const after = await cli('log', 'show', '8', '--file', log)
+  expect(after.exit).toBe(0)
+})
+
+it('refuses to listen into a whole-document JSON log', async () => {
+  const dir = scratch()
+  const log = join(dir, 'capture.json')
+  const result = await run(['listen', '--log', log, '--port', '0', '--ca-dir', join(dir, 'ca')], '0.5.0')
+  expect(result).toMatchObject({ exit: 2, body: { error: { code: 'UNSUPPORTED_LOG' } } })
+  expect(existsSync(log)).toBe(false)
+  expect(existsSync(`${log}.lock`)).toBe(false)
+})
+
+it('refuses a non-loopback listen unless --allow-remote is set', async () => {
+  const dir = scratch()
+  const result = await run(
+    ['listen', '--log', join(dir, 'capture.jsonl'), '--host', '0.0.0.0', '--port', '0', '--ca-dir', join(dir, 'ca')],
+    '0.5.0',
+  )
+  expect(result).toMatchObject({ exit: 2, body: { error: { code: 'REMOTE_BIND' } } })
+})
+
+async function until(check: () => boolean | Promise<boolean>): Promise<void> {
+  for (let i = 0; i < 80; i += 1) {
+    if (await check()) return
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error('timeout')
+}
+
+function proxyGet(proxyPort: number, targetPort: number, path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const request = http.request({
+      host: '127.0.0.1',
+      port: proxyPort,
+      path: `http://127.0.0.1:${targetPort}${path}`,
+      headers: { host: `127.0.0.1:${targetPort}` },
+    }, (response) => {
+      const chunks: Buffer[] = []
+      response.on('data', (chunk) => chunks.push(chunk))
+      response.on('end', () => resolve(Buffer.concat(chunks).toString()))
+    })
+    request.on('error', reject)
+    request.end()
+  })
+}

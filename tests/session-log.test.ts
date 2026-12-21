@@ -40,6 +40,16 @@ function item(id: number, extra: Partial<ExchangeDetail> = {}): ExchangeDetail {
 }
 
 describe('session log', () => {
+  it('returns the summary of one row, with its color and note kept across updates', () => {
+    const session = openSessionLog(join(scratch(), 'session.sqlite3'))
+    session.upsert(item(2))
+    session.annotate(2, { label: 'red', note: 'メモ' })
+    session.upsert(item(2, { status: 500 }))
+    expect(session.summary(2)).toEqual(session.summaries()[0])
+    expect(session.summary(2)).toMatchObject({ id: 2, status: 500, label: 'red', note: 'メモ' })
+    expect(session.summary(99)).toBeNull()
+  })
+
   it('keeps every exchange, newest first, and folds updates into the same row', () => {
     const session = openSessionLog(join(scratch(), 'session.sqlite3'))
     for (let id = 1; id <= 2500; id += 1) session.upsert(item(id))

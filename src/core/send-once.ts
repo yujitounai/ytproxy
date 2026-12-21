@@ -26,7 +26,7 @@ export async function sendOnce(input: SendOnceInput): Promise<{ exit: 0 | 1; dat
   // 先に排他を確保する。競合した呼び出しは通信を開始しない。
   const lockPath = input.logPath + '.lock'
   const lock = await open(lockPath, 'wx', 0o600).catch((err: NodeJS.ErrnoException) => {
-    if (err.code === 'EEXIST') throw new LogError('LOG_BUSY', 'ログが使用中です。送信していません')
+    if (err.code === 'EEXIST') throw new LogError('LOG_BUSY', `ログが使用中です。送信していません。異常終了の跡なら ${lockPath} を消してください`)
     throw new LogError('LOG_WRITE_FAILED', 'ログの保存先を確保できません。送信していません')
   })
   try {
