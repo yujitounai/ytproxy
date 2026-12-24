@@ -1,46 +1,98 @@
-import type { RepeatResult } from '@shared/types'
+import { useLayoutEffect, useRef } from 'react'
+import { canMove, currentMessage, isPending, position, shownSend, tabLabel, type RepeaterTab } from '@shared/repeater-tabs'
 import { MessagePane } from './MessagePane'
 
 export function RepeaterView(props: {
-  url: string
-  requestText: string
-  pending: boolean
-  result: RepeatResult | null
-  onChangeUrl: (value: string) => void
-  onChangeRequest: (value: string) => void
+  tabs: RepeaterTab[]
+  tab: RepeaterTab
+  onSelectTab: (id: number) => void
+  onCloseTab: (id: number) => void
+  onAddTab: () => void
+  onMove: (step: -1 | 1) => void
+  onEdit: (patch: { url?: string; requestText?: string }) => void
   onSend: () => void
   onSendToIntruder: () => void
 }) {
+  const { tab } = props
+  const { url, requestText } = currentMessage(tab)
+  const pending = isPending(tab)
+  const shown = shownSend(tab)
+  const result = shown?.result ?? null
+  const activeRef = useRef<HTMLDivElement>(null)
+
+  // 履歴から開いたタブは右端に増える。隠れていれば見える所まで送る。
+  useLayoutEffect(() => {
+    activeRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [tab.id])
+
   return (
-    <div className="split">
-      <section className="editor">
-        <div className="panel-head">
-          <h2>Repeater</h2>
-          <button className="primary" type="button" disabled={props.pending || !props.url.trim() || !props.requestText.trim()} onClick={props.onSend}>
-            {props.pending ? 'Sending…' : 'Send'}
-          </button>
-          <button type="button" disabled={!props.requestText.trim()} onClick={props.onSendToIntruder}>
-            Send to Intruder
-          </button>
-        </div>
-        <label className="url-field">
-          URL
-          <input value={props.url} spellCheck={false} onChange={(event) => props.onChangeUrl(event.target.value)} />
-        </label>
-        <MessagePane text={props.requestText} readOnly={false} editable searchable onChange={props.onChangeRequest} />
-      </section>
-      <section className="editor">
-        <div className="panel-head">
-          <h2>Response</h2>
-          {props.result ? (
-            <span className="muted">
-              {props.result.protocol || '—'} {props.result.status ?? ''} {props.result.durationMs}ms
-            </span>
-          ) : null}
-        </div>
-        {props.result?.error ? <p className="note">{props.result.error}</p> : null}
-        {props.result ? <MessagePane text={props.result.responseText} readOnly={false} searchable /> : <p className="empty-pane">Send すると、ここに応答を表示します。</p>}
-      </section>
+    <div className="repeater">
+      <div className="repeater-tabs" role="group" aria-label="Repeater のタブ">
+        {props.tabs.map((item) => (
+          <div key={item.id} ref={item.id === tab.id ? activeRef : undefined} className={item.id === tab.id ? 'tab active' : 'tab'}>
+            <button
+              type="button"
+              className="tab-title"
+              aria-pressed={item.id === tab.id}
+              title={currentMessage(item).url}
+              onClick={() => props.onSelectTab(item.id)}
+            >
+              {tabLabel(item)}
+              {isPending(item) ? ' …' : ''}
+            </button>
+            <button type="button" className="tab-close" aria-label={`タブ ${item.id} を閉じる`} onClick={() => props.onCloseTab(item.id)}>
+              ×
+            </button>
+          </div>
+        ))}
+        <button type="button" className="tab-add" aria-label="新しいタブ" title="新しいタブ" onClick={props.onAddTab}>
+          +
+        </button>
+      </div>
+      {/* 検索語や表示形式、入力の取り消し履歴を、ほかのタブへ持ち越さない。 */}
+      <div className="split" key={tab.id}>
+        <section className="editor">
+          <div className="panel-head">
+            <h2>Repeater</h2>
+            <button className="primary" type="button" disabled={pending || !url.trim() || !requestText.trim()} onClick={props.onSend}>
+              {pending ? 'Sending…' : 'Send'}
+            </button>
+            <button type="button" aria-label="前の送信" title="前の送信" disabled={!canMove(tab, -1)} onClick={() => props.onMove(-1)}>
+              ‹
+            </button>
+            <button type="button" aria-label="次の送信" title="次の送信" disabled={!canMove(tab, 1)} onClick={() => props.onMove(1)}>
+              ›
+            </button>
+            {tab.sends.length > 0 ? (
+              <span className="muted">{tab.at === null ? `未送信の編集 (送信 ${tab.sends.length} 件)` : `${position(tab) + 1}/${tab.sends.length}`}</span>
+            ) : null}
+            <button type="button" disabled={!requestText.trim()} onClick={props.onSendToIntruder}>
+              Send to Intruder
+            </button>
+          </div>
+          <label className="url-field">
+            URL
+            <input value={url} spellCheck={false} onChange={(event) => props.onEdit({ url: event.target.value })} />
+          </label>
+          <MessagePane text={requestText} readOnly={false} editable searchable onChange={(value) => props.onEdit({ requestText: value })} />
+        </section>
+        <section className="editor">
+          <div className="panel-head">
+            <h2>Response</h2>
+            {result ? (
+              <span className="muted">
+                {result.protocol || '—'} {result.status ?? ''} {result.durationMs}ms
+              </span>
+            ) : null}
+          </div>
+          {result?.error ? <p className="note">{result.error}</p> : null}
+          {result ? (
+            <MessagePane text={result.responseText} readOnly={false} searchable />
+          ) : (
+            <p className="empty-pane">{shown ? '応答を待っています。' : 'Send すると、ここに応答を表示します。'}</p>
+          )}
+        </section>
+      </div>
     </div>
   )
 }

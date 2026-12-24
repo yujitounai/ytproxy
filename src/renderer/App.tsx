@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import { mergeSummaries } from '../features/sitemap/group'
+import { activeTab, createRepeaterState, currentMessage, DEFAULT_REPEATER_REQUEST, repeaterReducer } from '@shared/repeater-tabs'
 import { EMPTY_SCOPE } from '@shared/scope'
-import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings, RepeatResult } from '@shared/types'
+import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings } from '@shared/types'
 import { BrowserAuth } from './BrowserAuth'
 import { BrowserChrome } from './BrowserChrome'
 import { type FeaturePaneId, workbenchFeatures } from './features'
@@ -12,8 +13,6 @@ import { RepeaterView } from './RepeaterView'
 import { SettingsView } from './SettingsView'
 
 type PaneId = 'proxy' | 'repeater' | 'intruder' | 'race' | 'settings' | FeaturePaneId
-
-const DEFAULT_REQUEST = 'GET / HTTP/1.1\nHost: example.com\nAccept: */*\n'
 
 export function App() {
   const view = new URLSearchParams(window.location.search).get('view')
@@ -42,16 +41,14 @@ function Workbench() {
   const [history, setHistory] = useState<HistorySummary[]>([])
   const [intercepts, setIntercepts] = useState<InterceptItem[]>([])
   const [pane, setPane] = useState<PaneId>('proxy')
-  const [repeatUrl, setRepeatUrl] = useState('https://example.com/')
-  const [repeatRequest, setRepeatRequest] = useState(DEFAULT_REQUEST)
+  const [repeater, dispatchRepeater] = useReducer(repeaterReducer, undefined, createRepeaterState)
+  const repeaterTab = activeTab(repeater)
+  const repeatSendId = useRef(0)
   const [intruderUrl, setIntruderUrl] = useState('https://example.com/')
-  const [intruderRequest, setIntruderRequest] = useState(DEFAULT_REQUEST)
+  const [intruderRequest, setIntruderRequest] = useState(DEFAULT_REPEATER_REQUEST)
   const [intruderEpoch, setIntruderEpoch] = useState(0)
   const [raceSend, setRaceSend] = useState<{ nonce: number; url: string; requestText: string } | null>(null)
   const raceNonce = useRef(0)
-  const [repeatResult, setRepeatResult] = useState<RepeatResult | null>(null)
-  const [repeatPending, setRepeatPending] = useState(false)
-  const repeatVersion = useRef(0)
   const [removed] = useState(() => new Set<string>())
   const draftRef = useRef<{ key: string; text: string } | null>(null)
 
@@ -124,22 +121,21 @@ function Workbench() {
     if (next) setState(withTools(next))
   }
 
-  function invalidateRepeat() {
-    repeatVersion.current += 1
-    setRepeatResult(null)
-    setRepeatPending(false)
-  }
-
   async function send() {
-    const version = ++repeatVersion.current
-    setRepeatResult(null)
-    setRepeatPending(true)
-    try {
-      const result = await window.webproxy?.repeat({ url: repeatUrl, requestText: repeatRequest })
-      if (version === repeatVersion.current && result) setRepeatResult(result)
-    } finally {
-      if (version === repeatVersion.current) setRepeatPending(false)
-    }
+    const sendId = ++repeatSendId.current
+    const message = currentMessage(repeaterTab)
+    const started = Date.now()
+    dispatchRepeater({ type: 'send', tabId: repeaterTab.id, sendId, ...message })
+    let failure = '送信できませんでした'
+    const result = await window.webproxy?.repeat(message).catch((cause: unknown) => {
+      if (cause instanceof Error) failure = cause.message
+      return undefined
+    })
+    dispatchRepeater({
+      type: 'settle',
+      sendId,
+      result: result ?? { ok: false, protocol: '', status: null, responseText: '', error: failure, durationMs: Date.now() - started },
+    })
   }
 
   const loadDetail = useCallback((id: number) => window.webproxy?.getHistoryItem(id) ?? Promise.resolve(null), [])
@@ -158,9 +154,7 @@ function Workbench() {
   }
 
   function sendToRepeater(detail: ExchangeDetail) {
-    setRepeatUrl(detail.url)
-    setRepeatRequest(detail.requestText)
-    invalidateRepeat()
+    dispatchRepeater({ type: 'open', url: detail.url, requestText: detail.requestText })
     setPane('repeater')
   }
 
@@ -260,14 +254,15 @@ function Workbench() {
         />
       ) : pane === 'repeater' ? (
         <RepeaterView
-          url={repeatUrl}
-          requestText={repeatRequest}
-          pending={repeatPending}
-          result={repeatResult}
-          onChangeUrl={setRepeatUrl}
-          onChangeRequest={setRepeatRequest}
+          tabs={repeater.tabs}
+          tab={repeaterTab}
+          onSelectTab={(tabId) => dispatchRepeater({ type: 'select', tabId })}
+          onCloseTab={(tabId) => dispatchRepeater({ type: 'close', tabId })}
+          onAddTab={() => dispatchRepeater({ type: 'add' })}
+          onMove={(step) => dispatchRepeater({ type: 'move', tabId: repeaterTab.id, step })}
+          onEdit={(patch) => dispatchRepeater({ type: 'edit', tabId: repeaterTab.id, ...patch })}
           onSend={() => void send()}
-          onSendToIntruder={() => sendToIntruder({ url: repeatUrl, requestText: repeatRequest })}
+          onSendToIntruder={() => sendToIntruder(currentMessage(repeaterTab))}
         />
       ) : null}
       {loaded ? (

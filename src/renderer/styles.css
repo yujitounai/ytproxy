@@ -216,6 +216,10 @@ body:has(.browser-chrome) { overflow: hidden; background: transparent; }
 .browser-auth .actions { margin-top: auto; justify-content: flex-end; }
 .pane-slot { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .pane-slot.hidden { display: none; }
+.repeater { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.repeater-tabs { display: flex; flex: none; gap: 4px; padding: 6px 12px 0; overflow-x: auto; border-bottom: 1px solid #2c2c2c; }
+.repeater-tabs .tab { flex: none; scroll-margin-right: 40px; }
+.repeater-tabs .tab-add { flex: none; position: sticky; right: 0; background: #141414; }
 .race { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 .race-list { overflow: auto; border-bottom: 1px solid #2c2c2c; max-height: 34%; }
 .race-item {
