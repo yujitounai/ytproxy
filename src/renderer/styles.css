@@ -258,6 +258,10 @@ body:has(.browser-chrome) { overflow: hidden; background: transparent; }
 .threads select { background: #101010; border: 1px solid #343434; border-radius: 6px; padding: 4px 8px; color: inherit; }
 .results { flex: 0 0 42%; }
 .results th, .results td { height: 28px; padding: 0 8px; line-height: 28px; }
+.results th .sort { padding: 0; border: 0; background: transparent; color: inherit; font-weight: inherit; }
+.results th[aria-sort] .sort { color: #e0a24a; }
+.grep-bar { flex: none; padding-top: 8px; }
+.filter-bar input.grep { width: 130px; }
 .results tr.spacer td { height: auto; padding: 0; border: 0; line-height: 0; }
 .results tr.empty-row td { height: auto; line-height: 1.45; padding: 24px 12px; }
 .scan-pane, .target-pane { display: flex; flex-direction: column; min-height: 0; flex: 1; }

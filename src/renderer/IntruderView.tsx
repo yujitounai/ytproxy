@@ -16,23 +16,26 @@ import {
   type PayloadType,
   type ProcessingKind,
 } from '@shared/intruder'
+import {
+  arrangeResults,
+  createGrep,
+  EMPTY_GREP,
+  nextSort,
+  type AttackResult,
+  type Grep,
+  type GrepConfig,
+  type ResultShow,
+  type ResultSort,
+  type SortKey,
+} from '@shared/intruder-results'
 import { urlInScope, type ScopeSettings } from '@shared/scope'
 import { MessagePane } from './MessagePane'
 
 const ROW_HEIGHT = 28
 
-type AttackRow = {
-  index: number
-  payload: string
-  position: number | null
-  status: number | null
-  length: number | null
-  durationMs: number | null
-  error: string | null
-  requestText: string
-  responseText: string
-  pending: boolean
-}
+type AttackRow = AttackResult & { error: string | null; requestText: string }
+
+const NO_GREP: Grep = { config: EMPTY_GREP, read: () => ({ matches: null, extracted: null }) }
 
 export function IntruderView(props: {
   url: string
@@ -51,12 +54,18 @@ export function IntruderView(props: {
   const [payloadFiles, setPayloadFiles] = useState<string[]>([])
   const [rows, setRows] = useState<AttackRow[]>([])
   const [selected, setSelected] = useState(0)
+  const [sort, setSort] = useState<ResultSort>(null)
+  const [show, setShow] = useState<ResultShow>('all')
+  const [grepDraft, setGrepDraft] = useState<GrepConfig>(EMPTY_GREP)
+  const [grep, setGrep] = useState<Grep>(NO_GREP)
+  const [grepError, setGrepError] = useState<string | null>(null)
   const [side, setSide] = useState<'request' | 'response'>('response')
   const [running, setRunning] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewHeight, setViewHeight] = useState(240)
   const requestRef = useRef<HTMLTextAreaElement>(null)
+  const resultsRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const fileIndexRef = useRef(0)
   const stopRef = useRef(false)
@@ -73,8 +82,40 @@ export function IntruderView(props: {
   const built = useMemo(() => usedSets.map(buildPayloads), [usedSets])
   const done = rows.filter((row) => !row.pending).length
   const chosen = rows[selected] ?? null
-  const start = rows.length === 0 ? 0 : Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 8)
-  const end = Math.min(rows.length, Math.ceil((scrollTop + viewHeight) / ROW_HEIGHT) + 8)
+  const visible = useMemo(() => arrangeResults(rows, grep, show, sort), [rows, grep, show, sort])
+  const grepping = grep.config.match !== '' || grep.config.extract !== ''
+  const columns: { key: SortKey; label: string }[] = [
+    { key: 'index', label: '#' },
+    { key: 'position', label: 'Pos' },
+    { key: 'payload', label: 'Payload' },
+    { key: 'status', label: 'Status' },
+    { key: 'length', label: 'Len' },
+    { key: 'durationMs', label: 'Time' },
+    ...(grep.config.match ? [{ key: 'matches' as const, label: 'Match' }] : []),
+    ...(grep.config.extract ? [{ key: 'extracted' as const, label: 'Extract' }] : []),
+  ]
+  // 絞り込みで行が減った直後は、スクロール位置が表の終わりを越えていることがある。
+  const start = Math.min(visible.length, Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - 8))
+  const end = Math.max(start, Math.min(visible.length, Math.ceil((scrollTop + viewHeight) / ROW_HEIGHT) + 8))
+
+  // 並び方や条件を変えたら、新しい並びの先頭から見せる。
+  useLayoutEffect(() => {
+    if (resultsRef.current) resultsRef.current.scrollTop = 0
+  }, [sort, show, grep])
+
+  function applyGrep(config: GrepConfig) {
+    const made = createGrep(config)
+    if (!made.ok) {
+      setGrepError(made.error)
+      return
+    }
+    setGrepError(null)
+    setGrepDraft(config)
+    setGrep(made.grep)
+    // 消えた列で並べたままにしない。
+    if ((sort?.key === 'matches' && !config.match) || (sort?.key === 'extracted' && !config.extract)) setSort(null)
+    if (!config.match && !config.extract) setShow('all')
+  }
 
   function markSelection() {
     const node = requestRef.current
@@ -460,37 +501,76 @@ export function IntruderView(props: {
           </div>
         </section>
         <section className="editor">
+          <form
+            className="filter-bar grep-bar"
+            onSubmit={(event) => {
+              event.preventDefault()
+              applyGrep(grepDraft)
+            }}
+          >
+            <label title="応答に含まれる回数を Match 列に出します。大文字と小文字は区別しません">
+              Grep match
+              <input className="grep" value={grepDraft.match} spellCheck={false} placeholder="文字列" onChange={(event) => setGrepDraft({ ...grepDraft, match: event.target.value })} />
+            </label>
+            <label title="最初に一致した値を Extract 列に出します。( ) があれば、1 つ目の中身です。大文字と小文字を区別します">
+              Grep extract
+              <input className="grep" value={grepDraft.extract} spellCheck={false} placeholder="正規表現" onChange={(event) => setGrepDraft({ ...grepDraft, extract: event.target.value })} />
+            </label>
+            <button type="submit" disabled={grepDraft.match === grep.config.match && grepDraft.extract === grep.config.extract}>
+              適用
+            </button>
+            <button type="button" disabled={!grepping && !grepDraft.match && !grepDraft.extract} onClick={() => applyGrep(EMPTY_GREP)}>
+              クリア
+            </button>
+            <label>
+              表示
+              <select value={show} disabled={!grepping} onChange={(event) => setShow(event.target.value as ResultShow)}>
+                <option value="all">すべて</option>
+                <option value="hit">一致のみ</option>
+                <option value="miss">不一致のみ</option>
+              </select>
+            </label>
+            {show !== 'all' ? (
+              <span className="muted">
+                {visible.length}/{rows.length} 件
+              </span>
+            ) : null}
+          </form>
+          {grepError ? <p className="note">{grepError}</p> : null}
           <div
             className="table-wrap results"
             onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
             ref={(node) => {
+              resultsRef.current = node
               if (node && node.clientHeight !== viewHeight) setViewHeight(node.clientHeight)
             }}
           >
             <table>
               <thead>
                 <tr>
-                  <th>#</th>
-                  <th>Pos</th>
-                  <th>Payload</th>
-                  <th>Status</th>
-                  <th>Len</th>
-                  <th>Time</th>
+                  {columns.map(({ key, label }) => (
+                    <th key={key} aria-sort={sort?.key === key ? (sort.descending ? 'descending' : 'ascending') : undefined}>
+                      <button type="button" className="sort" onClick={() => setSort(nextSort(sort, key))}>
+                        {label}
+                        {sort?.key === key ? (sort.descending ? ' ▼' : ' ▲') : ''}
+                      </button>
+                    </th>
+                  ))}
                 </tr>
               </thead>
               <tbody>
-                {rows.length === 0 ? (
+                {visible.length === 0 ? (
                   <tr className="empty-row">
-                    <td className="empty" colSpan={6}>
-                      § で囲んだ位置に、ペイロードを順に入れて送ります。
+                    <td className="empty" colSpan={columns.length}>
+                      {rows.length === 0 ? '§ で囲んだ位置に、ペイロードを順に入れて送ります。' : '条件に合う結果はありません。'}
                     </td>
                   </tr>
                 ) : (
                   <>
                     <tr className="spacer" aria-hidden="true">
-                      <td colSpan={6} style={{ height: start * ROW_HEIGHT }} />
+                      <td colSpan={columns.length} style={{ height: start * ROW_HEIGHT }} />
                     </tr>
-                    {rows.slice(start, end).map((row) => (
+                    {visible.slice(start, end).map((row) => (
                       <tr key={row.index} className={selected === row.index ? 'selected' : ''} onClick={() => setSelected(row.index)}>
                         <td>{row.index + 1}</td>
                         <td>{row.position ?? ''}</td>
@@ -500,10 +580,16 @@ export function IntruderView(props: {
                         <td>{row.pending ? '…' : row.error === 'stopped' ? '' : row.error ? 'ERR' : (row.status ?? '')}</td>
                         <td>{row.length ?? ''}</td>
                         <td>{row.durationMs === null ? '' : `${row.durationMs}ms`}</td>
+                        {grep.config.match ? <td>{grep.read(row).matches ?? ''}</td> : null}
+                        {grep.config.extract ? (
+                          <td className="url" title={grep.read(row).extracted ?? undefined}>
+                            {grep.read(row).extracted}
+                          </td>
+                        ) : null}
                       </tr>
                     ))}
                     <tr className="spacer" aria-hidden="true">
-                      <td colSpan={6} style={{ height: (rows.length - end) * ROW_HEIGHT }} />
+                      <td colSpan={columns.length} style={{ height: (visible.length - end) * ROW_HEIGHT }} />
                     </tr>
                   </>
                 )}
