@@ -17,6 +17,7 @@ const api = {
   getIntercepts: (): Promise<InterceptItem[]> => ipcRenderer.invoke('intercepts:get'),
   getTabs: (): Promise<BrowserTab[]> => ipcRenderer.invoke('browser:tabs'),
   applySettings: (settings: ProxySettings & { toolsOnly?: boolean }): Promise<AppState> => ipcRenderer.invoke('settings:apply', settings),
+  checkScope: (urls: string[]): Promise<boolean[]> => ipcRenderer.invoke('scope:check', urls),
   setIntercept: (settings: InterceptSettings): Promise<AppState> => ipcRenderer.invoke('intercept:set', settings),
   setPassiveScan: (enabled: boolean): Promise<AppState> => ipcRenderer.invoke('passive-scan:set', enabled),
   setHistorySplit: (enabled: boolean): Promise<AppState> => ipcRenderer.invoke('history-split:set', enabled),

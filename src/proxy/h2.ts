@@ -1,6 +1,6 @@
 import http2, { type ClientHttp2Stream, type IncomingHttpHeaders, type OutgoingHttpHeaders, type ServerHttp2Stream } from 'node:http2'
 import type { TLSSocket } from 'node:tls'
-import { applyMatchReplace, rulesFor, type RewriteResult } from '../shared/match-replace.js'
+import { rulesFor, type RewriteResult } from '../shared/match-replace.js'
 import type { ExchangeDetail } from '../shared/types.js'
 import { relayWebSocket } from './ws.js'
 import {
@@ -113,7 +113,7 @@ async function handleStream(
     const limited = await readLimited(clientStream, BUFFER_LIMIT)
     if (limited.overflow) {
       const presented = presentRequest(headers, limited.body, true)
-      const rewrite = applyMatchReplace(presented.text, 'request', hooks.rules(), false)
+      const rewrite = hooks.rewrite(presented.text, 'request', false)
       emit(hooks, id, method, url, null, null, started, rewrite.text, '', true, null)
       const baseHeaders = sanitizeRequest(headers, host, port)
       // 本文の残りはストリームで送るので、元の content-length を保つ。
@@ -141,7 +141,7 @@ async function handleStream(
     }
     const body = limited.body
     const presented = presentRequest(headers, body, false)
-    const rewrite = applyMatchReplace(presented.text, 'request', hooks.rules(), !presented.readOnly)
+    const rewrite = hooks.rewrite(presented.text, 'request', !presented.readOnly)
     emit(hooks, id, method, url, null, null, started, rewrite.text, '', presented.readOnly, null)
     const baseHeaders = sanitizeRequest(headers, host, port)
     let outgoingHeaders = rewrittenHeaders(rewrite, 'request', scheme, body, baseHeaders)
@@ -219,7 +219,7 @@ async function deliver(
     await response.finished()
     if (response.overflow()) {
       const presented = presentResponse(headers, response.captured(), true)
-      const rewrite = applyMatchReplace(presented.text, 'response', hooks.rules(), false)
+      const rewrite = hooks.rewrite(presented.text, 'response', false)
       const baseHeaders = sanitizeResponse(headers)
       const outgoing = rewrite.headerChanged ? headerOnlyHttp2(rewrite.text, 'response', 'https', null, baseHeaders) : baseHeaders
       writeResponse(clientStream, outgoing, null, response, req)
@@ -230,7 +230,7 @@ async function deliver(
     }
     const body = response.bufferedBody()
     const presented = presentResponse(headers, body, false)
-    const rewrite = applyMatchReplace(presented.text, 'response', hooks.rules(), !presented.readOnly)
+    const rewrite = hooks.rewrite(presented.text, 'response', !presented.readOnly)
     const baseHeaders = sanitizeResponse(headers)
     let outgoingHeaders = rewrittenHeaders(rewrite, 'response', 'https', body, baseHeaders)
     let outgoingBody = rewrite.bodyChanged ? parseEditorMessage(rewrite.text).body : body
@@ -269,7 +269,7 @@ async function deliver(
   const hasRules = rulesFor(hooks.rules(), 'response').length > 0
   let outgoing: OutgoingHttpHeaders = baseHeaders
   if (hasRules) {
-    const headOnly = applyMatchReplace(presentResponse(headers, Buffer.alloc(0), false).text, 'response', hooks.rules(), false)
+    const headOnly = hooks.rewrite(presentResponse(headers, Buffer.alloc(0), false).text, 'response', false)
     if (headOnly.headerChanged) outgoing = headerOnlyHttp2(headOnly.text, 'response', 'https', null, baseHeaders)
   }
   writeResponse(clientStream, outgoing, null, response, req)
@@ -278,7 +278,7 @@ async function deliver(
   if (!clientStream.writableEnded) clientStream.end()
   const body = response.captured()
   const presented = presentResponse(headers, body, response.total() > body.length)
-  const shown = hasRules ? applyMatchReplace(presented.text, 'response', hooks.rules(), false).text : presented.text
+  const shown = hasRules ? hooks.rewrite(presented.text, 'response', false).text : presented.text
   emit(
     hooks,
     id,

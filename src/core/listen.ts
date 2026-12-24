@@ -92,6 +92,10 @@ export async function listenAndRecord(
     let writeError: LogError | null = null
     let full = false
     proxy.on((event) => {
+      if (event.type === 'rule-stopped') {
+        console.error(`Match & Replace の正規表現「${event.rule.pattern}」に時間がかかりすぎるため、このルールを止めました。通信は置換せずに流します`)
+        return
+      }
       if (event.type !== 'exchange') return
       const detail = event.detail
       // 1 件ずつ足す。書き込みが遅れても順序は保つ。

@@ -31,6 +31,7 @@ function Workbench() {
     interceptResponses: false,
     scope: EMPTY_SCOPE,
     rules: [],
+    slowRules: [],
     passiveScan: false,
     historySplit: false,
     error: null,
@@ -231,6 +232,11 @@ function Workbench() {
         </button>
       </header>
       {state.error ? <p className="banner">{state.error}</p> : null}
+      {state.slowRules.length > 0 ? (
+        <p className="banner">
+          時間がかかりすぎる正規表現を止めました: {state.slowRules.map((rule) => `${rule.kind === 'scope' ? 'Scope' : 'Match & Replace'}「${rule.pattern}」`).join('、')}。Settings で直すまで、このルールは使いません。
+        </p>
+      ) : null}
       {pane === 'proxy' ? (
         <ProxyView
           history={history}
@@ -246,6 +252,7 @@ function Workbench() {
           onClearHistory={clearHistory}
           loadDetail={loadDetail}
           scope={state.scope ?? EMPTY_SCOPE}
+          slowRules={state.slowRules}
           split={state.historySplit}
           search={searchHistory}
           onAnnotate={async (id, patch) => {
@@ -297,7 +304,6 @@ function Workbench() {
           key={intruderEpoch}
           url={intruderUrl}
           requestText={intruderRequest}
-          scope={state.scope ?? EMPTY_SCOPE}
           onChangeUrl={setIntruderUrl}
           onChangeRequest={setIntruderRequest}
         />
@@ -311,6 +317,7 @@ function withTools(state: AppState): AppState {
     ...state,
     scope: state.scope ?? EMPTY_SCOPE,
     rules: state.rules ?? [],
+    slowRules: state.slowRules ?? [],
     passiveScan: state.passiveScan ?? false,
     historySplit: state.historySplit ?? false,
   }

@@ -1,3 +1,5 @@
+import { PLAIN_REGEX, type RegexRunner } from './regex-runner.js'
+
 export type MatchReplaceRule = {
   enabled: boolean
   direction: 'request' | 'response'
@@ -26,6 +28,7 @@ export function applyMatchReplace(
   direction: 'request' | 'response',
   rules: MatchReplaceRule[],
   editBody: boolean,
+  regex: RegexRunner = PLAIN_REGEX,
 ): RewriteResult {
   const splitAt = text.indexOf('\n\n')
   let head = splitAt === -1 ? text : text.slice(0, splitAt)
@@ -34,7 +37,7 @@ export function applyMatchReplace(
   let bodyChanged = false
   for (const rule of rulesFor(rules, direction)) {
     if (rule.part === 'header') {
-      const next = replacePart(head, rule)
+      const next = replacePart(head, rule, regex)
       if (next !== head) {
         head = next
         headerChanged = true
@@ -42,7 +45,7 @@ export function applyMatchReplace(
       continue
     }
     if (!editBody) continue
-    const next = replacePart(body, rule)
+    const next = replacePart(body, rule, regex)
     if (next !== body) {
       body = next
       bodyChanged = true
@@ -100,8 +103,8 @@ function compiledPattern(match: string): RegExp | null {
   return pattern
 }
 
-function replacePart(value: string, rule: MatchReplaceRule): string {
+function replacePart(value: string, rule: MatchReplaceRule, regex: RegexRunner): string {
   const pattern = compiledPattern(rule.match)
   if (!pattern) return value
-  return value.replace(pattern, rule.replace)
+  return regex.replace(pattern, value, rule.replace, { kind: 'replace', pattern: rule.match })
 }

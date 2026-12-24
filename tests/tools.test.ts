@@ -93,28 +93,28 @@ describe('history filter', () => {
   const filter = { scopeOnly: false, method: '', status: '', extension: '', mime: '', label: '' as const }
 
   it('matches method, status class, extension, and mime', () => {
-    expect(matchesSummary(row(), { ...filter, method: 'get, POST' }, openScope)).toBe(true)
-    expect(matchesSummary(row(), { ...filter, method: 'POST' }, openScope)).toBe(false)
-    expect(matchesSummary(row(), { ...filter, status: '2xx' }, openScope)).toBe(true)
-    expect(matchesSummary(row(), { ...filter, status: '404' }, openScope)).toBe(false)
-    expect(matchesSummary(row(), { ...filter, extension: '.js, css' }, openScope)).toBe(true)
-    expect(matchesSummary(row(), { ...filter, extension: 'png' }, openScope)).toBe(false)
-    expect(matchesSummary(row(), { ...filter, mime: 'javascript' }, openScope)).toBe(true)
-    expect(matchesSummary(row({ status: null }), { ...filter, status: '200' }, openScope)).toBe(false)
+    expect(matchesSummary(row(), { ...filter, method: 'get, POST' }, (url) => urlInScope(url, openScope))).toBe(true)
+    expect(matchesSummary(row(), { ...filter, method: 'POST' }, (url) => urlInScope(url, openScope))).toBe(false)
+    expect(matchesSummary(row(), { ...filter, status: '2xx' }, (url) => urlInScope(url, openScope))).toBe(true)
+    expect(matchesSummary(row(), { ...filter, status: '404' }, (url) => urlInScope(url, openScope))).toBe(false)
+    expect(matchesSummary(row(), { ...filter, extension: '.js, css' }, (url) => urlInScope(url, openScope))).toBe(true)
+    expect(matchesSummary(row(), { ...filter, extension: 'png' }, (url) => urlInScope(url, openScope))).toBe(false)
+    expect(matchesSummary(row(), { ...filter, mime: 'javascript' }, (url) => urlInScope(url, openScope))).toBe(true)
+    expect(matchesSummary(row({ status: null }), { ...filter, status: '200' }, (url) => urlInScope(url, openScope))).toBe(false)
   })
 
   it('can hide urls outside the enabled scope', () => {
     const scope: ScopeSettings = { enabled: true, rules: [{ enabled: true, host: '^kept\\.example$', path: '' }] }
-    expect(matchesSummary(row({ url: 'https://kept.example/' }), { ...filter, scopeOnly: true }, scope)).toBe(true)
-    expect(matchesSummary(row(), { ...filter, scopeOnly: true }, scope)).toBe(false)
-    expect(matchesSummary(row(), { ...filter, scopeOnly: true }, openScope)).toBe(true)
+    expect(matchesSummary(row({ url: 'https://kept.example/' }), { ...filter, scopeOnly: true }, (url) => urlInScope(url, scope))).toBe(true)
+    expect(matchesSummary(row(), { ...filter, scopeOnly: true }, (url) => urlInScope(url, scope))).toBe(false)
+    expect(matchesSummary(row(), { ...filter, scopeOnly: true }, (url) => urlInScope(url, openScope))).toBe(true)
   })
 
   it('filters by color label', () => {
-    expect(matchesSummary(row({ label: 'red' }), { ...filter, label: 'red' }, openScope)).toBe(true)
-    expect(matchesSummary(row({ label: 'blue' }), { ...filter, label: 'red' }, openScope)).toBe(false)
-    expect(matchesSummary(row(), { ...filter, label: 'none' }, openScope)).toBe(true)
-    expect(matchesSummary(row({ label: 'red' }), { ...filter, label: 'none' }, openScope)).toBe(false)
+    expect(matchesSummary(row({ label: 'red' }), { ...filter, label: 'red' }, (url) => urlInScope(url, openScope))).toBe(true)
+    expect(matchesSummary(row({ label: 'blue' }), { ...filter, label: 'red' }, (url) => urlInScope(url, openScope))).toBe(false)
+    expect(matchesSummary(row(), { ...filter, label: 'none' }, (url) => urlInScope(url, openScope))).toBe(true)
+    expect(matchesSummary(row({ label: 'red' }), { ...filter, label: 'none' }, (url) => urlInScope(url, openScope))).toBe(false)
   })
 
   it('reads the content type from the response header block', () => {

@@ -1,5 +1,5 @@
 import type { Socket } from 'node:net'
-import { applyMatchReplace, rulesFor, type MatchReplaceRule, type RewriteResult } from '../shared/match-replace.js'
+import { rulesFor, type MatchReplaceRule, type RewriteResult } from '../shared/match-replace.js'
 import type { ExchangeDetail, InterceptItem, InterceptSettings, WebSocketFrame } from '../shared/types.js'
 import { ByteQueue } from './queue.js'
 import { relayWebSocket } from './ws.js'
@@ -41,6 +41,7 @@ export type ProxyHooks = {
   settings: () => InterceptSettings
   inScope: (url: string) => boolean
   rules: () => MatchReplaceRule[]
+  rewrite: (text: string, direction: 'request' | 'response', editBody: boolean) => RewriteResult
   nextId: () => number
   emit: (detail: ExchangeDetail) => void
   hold: (item: InterceptItem, watch?: CloseWatch) => Promise<{ action: 'forward' | 'drop'; text?: string }>
@@ -232,7 +233,7 @@ async function handleRequest(input: {
   if (large) {
     const upstream = await input.ensureUpstream(target.host, target.port)
     const formatted = present(requestLine, target.path, parsed.headers, Buffer.alloc(0), true)
-    const rewrite = applyMatchReplace(formatted.text, 'request', input.hooks.rules(), false)
+    const rewrite = input.hooks.rewrite(formatted.text, 'request', false)
     requestText = rewrite.text
     requestReadOnly = true
     emitBase({})
@@ -248,7 +249,7 @@ async function handleRequest(input: {
 
   const body = await readBody(input.clientQueue, mode, null, CAPTURE_LIMIT, BUFFER_LIMIT)
   const formatted = present(requestLine, target.path, parsed.headers, body.decoded, body.truncated || body.overflow)
-  const rewrite = applyMatchReplace(formatted.text, 'request', input.hooks.rules(), !formatted.readOnly && !body.overflow)
+  const rewrite = input.hooks.rewrite(formatted.text, 'request', !formatted.readOnly && !body.overflow)
   requestText = rewrite.text
   requestReadOnly = formatted.readOnly || body.overflow
   emitBase({})
@@ -333,7 +334,7 @@ async function finishResponse(
     if (!holdResponse && !bodyRule) {
       const headRewrite =
         responseRules.length > 0
-          ? applyMatchReplace(presentStatus(status, parsed.headers, Buffer.alloc(0), false).text, 'response', input.hooks.rules(), false)
+          ? input.hooks.rewrite(presentStatus(status, parsed.headers, Buffer.alloc(0), false).text, 'response', false)
           : null
       const flow = bindBackpressure(input.client, upstream.socket)
       let body: Awaited<ReturnType<typeof readBody>>
@@ -344,13 +345,13 @@ async function finishResponse(
         flow.stop()
       }
       const formatted = presentStatus(status, parsed.headers, body.decoded, body.truncated)
-      const shown = headRewrite ? applyMatchReplace(formatted.text, 'response', input.hooks.rules(), false).text : formatted.text
+      const shown = headRewrite ? input.hooks.rewrite(formatted.text, 'response', false).text : formatted.text
       input.hooks.emit(done(id, url, method, requestText, shown, status.status, body.total, started, protocolLabel(requestVersion), formatted.readOnly, null))
       return closeDecision(requestHeaders, requestVersion, parsed.headers, status.version)
     }
     if (large) {
       const formatted = presentStatus(status, parsed.headers, Buffer.alloc(0), true)
-      const rewrite = applyMatchReplace(formatted.text, 'response', input.hooks.rules(), false)
+      const rewrite = input.hooks.rewrite(formatted.text, 'response', false)
       const flow = bindBackpressure(input.client, upstream.socket)
       let body: Awaited<ReturnType<typeof readBody>>
       try {
@@ -364,7 +365,7 @@ async function finishResponse(
     }
     const body = await readBody(upstream.queue, mode, null, CAPTURE_LIMIT, BUFFER_LIMIT)
     const formatted = presentStatus(status, parsed.headers, body.decoded, body.truncated || body.overflow)
-    const rewrite = applyMatchReplace(formatted.text, 'response', input.hooks.rules(), !formatted.readOnly && !body.overflow)
+    const rewrite = input.hooks.rewrite(formatted.text, 'response', !formatted.readOnly && !body.overflow)
     const original = Buffer.concat([rawHead, body.raw ?? Buffer.alloc(0)])
     if (body.overflow || !holdResponse) {
       const flow = bindBackpressure(input.client, upstream.socket)

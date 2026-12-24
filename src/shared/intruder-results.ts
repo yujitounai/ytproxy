@@ -12,10 +12,15 @@ export type AttackResult = {
 // 空文字の条件は使わない。
 export type GrepConfig = { match: string; extract: string }
 
-// matches は文字列の出現数、extracted は抜き出した値。条件が無い、または応答前なら null。
-export type GrepValue = { matches: number | null; extracted: string | null }
+// matches は文字列の出現数。extracted は抜き出した値で、一致しなければ null、まだ調べていなければ undefined。
+export type GrepValue = { matches: number | null; extracted: string | null | undefined }
 
-export type Grep = { config: GrepConfig; read: (row: AttackResult) => GrepValue }
+// 抜き出しは時間がかかることがあるので、別のスレッドで調べた値を put で受け取る。
+export type Grep = {
+  config: GrepConfig
+  read: (row: AttackResult) => GrepValue
+  put: (row: AttackResult, extracted: string | null) => void
+}
 
 export type ResultShow = 'all' | 'hit' | 'miss'
 export type SortKey = 'index' | 'position' | 'payload' | 'status' | 'length' | 'durationMs' | 'matches' | 'extracted'
@@ -24,33 +29,43 @@ export type ResultSort = { key: SortKey; descending: boolean } | null
 export const EMPTY_GREP: GrepConfig = { match: '', extract: '' }
 export const EXTRACT_LIMIT = 500
 
-const NOTHING: GrepValue = { matches: null, extracted: null }
 const collator = new Intl.Collator('ja', { numeric: true })
 
 export function createGrep(config: GrepConfig): { ok: true; grep: Grep } | { ok: false; error: string } {
-  let pattern: RegExp | null = null
   try {
-    if (config.extract) pattern = new RegExp(config.extract, 'm')
+    if (config.extract) new RegExp(config.extract, 'm')
   } catch {
     return { ok: false, error: 'Grep extract の正規表現が正しくありません' }
   }
   const needle = config.match.toLowerCase()
   // 1 件届くたびに表を作り直すので、変わっていない行の応答は調べ直さない。
-  const known = new WeakMap<AttackResult, GrepValue>()
-  const read = (row: AttackResult): GrepValue => {
-    if (row.pending || (!needle && !pattern)) return NOTHING
-    const cached = known.get(row)
-    if (cached) return cached
-    const found = pattern?.exec(row.responseText)
-    const value = {
-      matches: needle ? countText(row.responseText.toLowerCase(), needle) : null,
-      // ( ) があれば 1 つ目の中身、無ければ一致した全体。
-      extracted: found ? (found.length > 1 ? (found[1] ?? '') : found[0]).slice(0, EXTRACT_LIMIT) : null,
-    }
-    known.set(row, value)
-    return value
+  const counts = new WeakMap<AttackResult, number>()
+  const values = new WeakMap<AttackResult, string | null>()
+  const count = (row: AttackResult): number | null => {
+    if (row.pending || !needle) return null
+    const known = counts.get(row)
+    if (known !== undefined) return known
+    const total = countText(row.responseText.toLowerCase(), needle)
+    counts.set(row, total)
+    return total
   }
-  return { ok: true, grep: { config, read } }
+  return {
+    ok: true,
+    grep: {
+      config,
+      read: (row) => ({ matches: count(row), extracted: values.get(row) }),
+      put: (row, extracted) => {
+        values.set(row, extracted)
+      },
+    },
+  }
+}
+
+// ( ) があれば 1 つ目の中身、無ければ一致した全体。
+export function extractValue(pattern: RegExp, text: string): string | null {
+  const found = pattern.exec(text)
+  if (!found) return null
+  return (found.length > 1 ? (found[1] ?? '') : found[0]).slice(0, EXTRACT_LIMIT)
 }
 
 export function arrangeResults<Row extends AttackResult>(rows: Row[], grep: Grep, show: ResultShow, sort: ResultSort): Row[] {
@@ -60,12 +75,14 @@ export function arrangeResults<Row extends AttackResult>(rows: Row[], grep: Grep
     ? rows.filter((row) => {
         if (row.pending) return false
         const value = grep.read(row)
+        // 調べ終わっていない行は、一致とも不一致とも言えない。
+        if (extract && value.extracted === undefined) return false
         const hit = (!match || (value.matches ?? 0) > 0) && (!extract || value.extracted !== null)
         return hit === (show === 'hit')
       })
     : rows
   if (!sort) return kept
-  const valueOf = (row: Row) => (sort.key === 'matches' || sort.key === 'extracted' ? grep.read(row)[sort.key] : row[sort.key])
+  const valueOf = (row: Row) => (sort.key === 'matches' || sort.key === 'extracted' ? (grep.read(row)[sort.key] ?? null) : row[sort.key])
   return kept
     .map((row) => ({ row, value: valueOf(row) }))
     .sort((a, b) => {

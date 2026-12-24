@@ -9,7 +9,8 @@ import { readSettings, writeSettings } from './settings-file.js'
 import { discardSession, openSessionLog, type SessionLog } from './session-log.js'
 import { createBrowser } from './browser.js'
 import { createPassiveWatch } from '../features/passive-scan/watch.js'
-import { urlInScope } from '../shared/scope.js'
+import type { SlowRule } from '../shared/regex-runner.js'
+import { createRegexGuard } from '../proxy/regex-guard.js'
 import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
 import type { SendGroupResponse } from '../shared/group-send.js'
 import { prepareGroup, type SendGroupMode } from '../shared/group-send.js'
@@ -87,6 +88,7 @@ function state(): AppState {
     interceptResponses: intercept.responses,
     scope: saved.scope,
     rules: saved.rules,
+    slowRules,
     passiveScan: saved.passiveScan,
     historySplit: saved.historySplit,
     error,
@@ -235,7 +237,26 @@ function proxyUnavailable(message: string): void {
   publishState()
 }
 
+let slowRules: SlowRule[] = []
+const scopeGuard = createRegexGuard(rememberSlowRule)
+
+function rememberSlowRule(rule: SlowRule): void {
+  // 中継と main の両方が同じルールを止めることがある。設定を直したあとに届いた古い知らせも捨てる。
+  if (slowRules.some((item) => item.kind === rule.kind && item.pattern === rule.pattern)) return
+  const used =
+    rule.kind === 'scope'
+      ? saved.scope.rules.some((item) => item.host === rule.pattern || item.path === rule.pattern)
+      : saved.rules.some((item) => item.match === rule.pattern)
+  if (!used) return
+  slowRules = [...slowRules, rule]
+  publishState()
+}
+
 function onChild(message: ChildMessage): void {
+  if (message.type === 'rule-stopped') {
+    rememberSlowRule(message.rule)
+    return
+  }
   if (message.type === 'history-retired') {
     historyGeneration = Math.max(historyGeneration, message.generation)
     if (historyWaiter?.generation === message.generation) historyWaiter.resolve()
@@ -587,6 +608,10 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
     if (choice.response !== 1) throw new Error('外部公開をキャンセルしました')
     if (!toolsOnly && (rebindWaiter || (starting && listenChanged))) throw new Error('待受の準備中です')
   }
+  if (JSON.stringify([next.scope, next.rules]) !== JSON.stringify([saved.scope, saved.rules])) {
+    slowRules = []
+    scopeGuard.reset()
+  }
   const passiveChanged = !toolsOnly && next.passiveScan !== saved.passiveScan
   saved = toolsOnly
     ? { ...saved, scope: next.scope, rules: next.rules }
@@ -621,6 +646,10 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
     if (timer) clearTimeout(timer)
   }
   return state()
+})
+ipcMain.handle('scope:check', (_event, urls: unknown) => {
+  if (!Array.isArray(urls) || !urls.every((url) => typeof url === 'string')) throw new Error('URL の一覧が正しくありません')
+  return scopeGuard.scopeVerdicts(urls, saved.scope)
 })
 ipcMain.handle('history-split:set', (_event, enabled: unknown) => {
   if (typeof enabled !== 'boolean') throw new Error('履歴の同時表示の指定が正しくありません')
@@ -685,7 +714,7 @@ ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; sou
   if (!input || typeof input.url !== 'string' || typeof input.requestText !== 'string') {
     return failure('リクエストの形式が正しくありません')
   }
-  if (input.source === 'intruder' && !urlInScope(input.url, saved.scope)) return failure('Scope の外なので送りません')
+  if (input.source === 'intruder' && !scopeGuard.inScope(input.url, saved.scope)) return failure('Scope の外なので送りません')
   if (!child || port === null || rebindWaiter) return failure('プロキシが待受中ではありません')
   const token = repeatToken++
   return new Promise<RepeatResult>((resolve) => {

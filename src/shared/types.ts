@@ -1,4 +1,5 @@
 import type { MatchReplaceRule } from './match-replace.js'
+import type { SlowRule } from './regex-runner.js'
 import type { ScopeSettings } from './scope.js'
 
 export const HISTORY_LABELS = ['red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'] as const
@@ -127,6 +128,7 @@ export type ProxyEvent =
   | { type: 'intercept'; item: InterceptItem }
   | { type: 'intercept-cancel'; id: number; direction: 'request' | 'response' }
   | { type: 'websocket'; exchangeId: number; message: WebSocketFrame; generation?: number }
+  | { type: 'rule-stopped'; rule: SlowRule }
 
 export type InterceptSettings = {
   requests: boolean
@@ -151,6 +153,8 @@ export type AppState = {
   interceptResponses: boolean
   scope: ScopeSettings
   rules: MatchReplaceRule[]
+  // 時間がかかりすぎて止めた、Scope と Match & Replace の正規表現。
+  slowRules: SlowRule[]
   passiveScan: boolean
   historySplit: boolean
   error: string | null

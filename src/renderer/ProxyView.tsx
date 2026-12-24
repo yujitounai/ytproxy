@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react'
 import { matchesSummary, type HistoryFilter } from '@shared/history-filter'
+import type { SlowRule } from '@shared/regex-runner'
 import type { ScopeSettings } from '@shared/scope'
 import { HISTORY_LABEL_NAMES, HISTORY_LABELS, NOTE_LIMIT, type ExchangeDetail, type HistoryHit, type HistoryLabel, type HistorySummary, type InterceptItem, type WebSocketLog } from '@shared/types'
 import { MessagePane } from './MessagePane'
+import { useScopeCheck } from './useScopeCheck'
 
 const EMPTY_FILTER: HistoryFilter = { scopeOnly: false, method: '', status: '', extension: '', mime: '', label: '' }
 const HISTORY_COLUMNS = 7
@@ -23,11 +25,13 @@ export function ProxyView(props: {
   onSendToRace: (detail: ExchangeDetail) => void
   onClearHistory: () => Promise<void>
   scope: ScopeSettings
+  slowRules: SlowRule[]
   split: boolean
   search: (text: string) => Promise<HistoryHit[]>
   onAnnotate: (id: number, patch: { label?: HistoryLabel | ''; note?: string }) => Promise<void>
 }) {
   const [filter, setFilter] = useState<HistoryFilter>(EMPTY_FILTER)
+  const inScope = useScopeCheck(props.history, props.scope, props.slowRules, filter.scopeOnly)
   const [text, setText] = useState('')
   const [hits, setHits] = useState<Map<number, HistoryHit>>(new Map())
   const [searching, setSearching] = useState(false)
@@ -48,12 +52,12 @@ export function ProxyView(props: {
   const rows = useMemo(
     () =>
       props.history.filter((item) => {
-        if (!matchesSummary(item, filter, props.scope)) return false
+        if (!matchesSummary(item, filter, inScope)) return false
         if (!needle) return true
         const summary = `${item.method} ${item.url} ${item.status ?? ''} ${item.protocol} ${item.error ?? ''} ${item.source} ${item.contentType} ${item.note}`.toLowerCase()
         return summary.includes(needle) || hits.has(item.id)
       }),
-    [props.history, props.scope, filter, needle, hits],
+    [props.history, inScope, filter, needle, hits],
   )
   const displayed = rows.find((item) => item.id === selectedId) ?? rows[0] ?? null
   const openId = displayed?.id ?? null

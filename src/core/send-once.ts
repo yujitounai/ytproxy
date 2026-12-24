@@ -4,7 +4,8 @@ import { open, rename, rm } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { LOG_FILE_LIMIT as FILE_LIMIT, readProxyLogData, writeProxyLog } from '../main/log-file.js'
 import { deliverRequest } from '../proxy/server.js'
-import { normalizeScope, urlInScope, type ScopeSettings } from '../shared/scope.js'
+import { createRegexGuard } from '../proxy/regex-guard.js'
+import { normalizeScope, type ScopeSettings } from '../shared/scope.js'
 import type { ExchangeDetail } from '../shared/types.js'
 import { LogError } from './log-summary.js'
 
@@ -21,7 +22,13 @@ export type SendOnceInput = {
 export async function sendOnce(input: SendOnceInput): Promise<{ exit: 0 | 1; data: ExchangeDetail & { log: string } }> {
   const target = parseHttpUrl(input.url)
   const scope = readScope(input.scopePath)
-  if (!urlInScope(target.toString(), scope)) throw new LogError('OUT_OF_SCOPE', 'Scope の外なので送りません')
+  let slowPattern: string | null = null
+  const guard = createRegexGuard((rule) => {
+    slowPattern ??= rule.pattern
+  })
+  const allowed = guard.inScope(target.toString(), scope)
+  if (!allowed && slowPattern !== null) throw new LogError('SCOPE_TIMEOUT', `Scope の正規表現「${slowPattern}」に時間がかかりすぎるため、対象か判定できません。送っていません`)
+  if (!allowed) throw new LogError('OUT_OF_SCOPE', 'Scope の外なので送りません')
   const requestText = readRequest(input.requestPath)
   // 先に排他を確保する。競合した呼び出しは通信を開始しない。
   const lockPath = input.logPath + '.lock'

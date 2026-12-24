@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import {
   attackPlanFromSets,
   autoMarkPositions,
@@ -28,19 +28,19 @@ import {
   type ResultSort,
   type SortKey,
 } from '@shared/intruder-results'
-import { urlInScope, type ScopeSettings } from '@shared/scope'
+import { createExtractor, type Extractor } from './grep-extract'
+import GrepWorker from './grep-worker?worker&inline'
 import { MessagePane } from './MessagePane'
 
 const ROW_HEIGHT = 28
 
 type AttackRow = AttackResult & { error: string | null; requestText: string }
 
-const NO_GREP: Grep = { config: EMPTY_GREP, read: () => ({ matches: null, extracted: null }) }
+const NO_GREP: Grep = { config: EMPTY_GREP, read: () => ({ matches: null, extracted: undefined }), put: () => {} }
 
 export function IntruderView(props: {
   url: string
   requestText: string
-  scope: ScopeSettings
   onChangeUrl: (value: string) => void
   onChangeRequest: (value: string) => void
 }) {
@@ -59,6 +59,8 @@ export function IntruderView(props: {
   const [grepDraft, setGrepDraft] = useState<GrepConfig>(EMPTY_GREP)
   const [grep, setGrep] = useState<Grep>(NO_GREP)
   const [grepError, setGrepError] = useState<string | null>(null)
+  const [grepStopped, setGrepStopped] = useState<string | null>(null)
+  const extractorRef = useRef<Extractor | null>(null)
   const [side, setSide] = useState<'request' | 'response'>('response')
   const [running, setRunning] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
@@ -101,7 +103,39 @@ export function IntruderView(props: {
   // 並び方や条件を変えたら、新しい並びの先頭から見せる。
   useLayoutEffect(() => {
     if (resultsRef.current) resultsRef.current.scrollTop = 0
-  }, [sort, show, grep])
+  }, [sort, show, grep.config])
+
+  useEffect(() => {
+    const { config } = grep
+    if (!config.extract) return
+    const extractor = createExtractor({
+      pattern: config.extract,
+      worker: new GrepWorker(),
+      onValues: (values) => {
+        for (const [row, value] of values) grep.put(row, value)
+        // 中の値だけが変わったので、入れ物を新しくして表を作り直させる。
+        setGrep((current) => (current.config === config ? { ...current } : current))
+      },
+      onStop: (reason, row) => {
+        const at = row ? `#${row.index + 1} の応答で` : ''
+        setGrepStopped(
+          reason === 'slow'
+            ? `Grep extract を止めました。${at}時間がかかりすぎています。(a+)+ のような繰り返しの入れ子を減らしてください。`
+            : 'Grep extract を続けられませんでした。もう一度「適用」してください。',
+        )
+      },
+    })
+    extractorRef.current = extractor
+    return () => {
+      extractor.close()
+      extractorRef.current = null
+    }
+    // 値が届くたびに grep は新しくなる。条件が変わったときだけ始め直す。
+  }, [grep.config])
+
+  useEffect(() => {
+    extractorRef.current?.add(rows)
+  }, [rows, grep.config])
 
   function applyGrep(config: GrepConfig) {
     const made = createGrep(config)
@@ -110,6 +144,7 @@ export function IntruderView(props: {
       return
     }
     setGrepError(null)
+    setGrepStopped(null)
     setGrepDraft(config)
     setGrep(made.grep)
     // 消えた列で並べたままにしない。
@@ -145,7 +180,12 @@ export function IntruderView(props: {
   }
 
   async function startAttack() {
-    if (!urlInScope(props.url, props.scope)) {
+    const run = runRef.current + 1
+    runRef.current = run
+    // 確認できないときは送らない。
+    const [allowed] = (await window.webproxy?.checkScope([props.url]).catch(() => null)) ?? [false]
+    if (runRef.current !== run) return
+    if (!allowed) {
       setNotice('Scope の外なので送りません。Settings の対象範囲を確認してください。')
       return
     }
@@ -154,10 +194,12 @@ export function IntruderView(props: {
       setNotice(plan.error)
       return
     }
-    const run = runRef.current + 1
-    runRef.current = run
     stopRef.current = false
     setNotice(null)
+    // 前の攻撃で Grep が止まっていても、同じ条件で最初から調べる。
+    const renewed = createGrep({ ...grep.config })
+    if (renewed.ok) setGrep(renewed.grep)
+    setGrepStopped(null)
     setSelected(0)
     setRows(
       plan.requests.map((item, index) => ({
@@ -516,7 +558,7 @@ export function IntruderView(props: {
               Grep extract
               <input className="grep" value={grepDraft.extract} spellCheck={false} placeholder="正規表現" onChange={(event) => setGrepDraft({ ...grepDraft, extract: event.target.value })} />
             </label>
-            <button type="submit" disabled={grepDraft.match === grep.config.match && grepDraft.extract === grep.config.extract}>
+            <button type="submit" disabled={!grepStopped && grepDraft.match === grep.config.match && grepDraft.extract === grep.config.extract}>
               適用
             </button>
             <button type="button" disabled={!grepping && !grepDraft.match && !grepDraft.extract} onClick={() => applyGrep(EMPTY_GREP)}>
@@ -537,6 +579,7 @@ export function IntruderView(props: {
             ) : null}
           </form>
           {grepError ? <p className="note">{grepError}</p> : null}
+          {grepStopped ? <p className="note">{grepStopped}</p> : null}
           <div
             className="table-wrap results"
             onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
@@ -583,7 +626,7 @@ export function IntruderView(props: {
                         {grep.config.match ? <td>{grep.read(row).matches ?? ''}</td> : null}
                         {grep.config.extract ? (
                           <td className="url" title={grep.read(row).extracted ?? undefined}>
-                            {grep.read(row).extracted}
+                            {grep.read(row).extracted === undefined && !row.pending ? (grepStopped ? '未調査' : '…') : grep.read(row).extracted}
                           </td>
                         ) : null}
                       </tr>

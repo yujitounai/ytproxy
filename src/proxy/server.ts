@@ -1,9 +1,9 @@
 import http2, { type IncomingHttpHeaders } from 'node:http2'
 import net from 'node:net'
 import tls from 'node:tls'
-import type { MatchReplaceRule } from '../shared/match-replace.js'
+import { applyMatchReplace, type MatchReplaceRule } from '../shared/match-replace.js'
 import { requestUrl } from '../shared/request-url.js'
-import { urlInScope, type ScopeSettings } from '../shared/scope.js'
+import type { ScopeSettings } from '../shared/scope.js'
 import type { ExchangeDetail, InterceptItem, InterceptSettings, ProxyEvent, RepeatResult } from '../shared/types.js'
 import { hostSecureContext, type CertificateAuthority, createCertificateAuthority } from './certs.js'
 import { createHistoryGeneration } from './history-generation.js'
@@ -31,6 +31,7 @@ import { requestMethod, servePlain, serveTunnel, type ProxyHooks } from './h1.js
 import { sendGroup as runSendGroup } from './group-send.js'
 import type { SendGroupItem, SendGroupMode, SendGroupResponse } from '../shared/group-send.js'
 import { ByteQueue } from './queue.js'
+import { createRegexGuard } from './regex-guard.js'
 
 const REPEAT_IDLE_MS = 30_000
 const FIRST_HEAD_TIMEOUT_MS = 30_000
@@ -87,10 +88,12 @@ export async function startProxy(options: {
     const stamped = stampHistory(event, history)
     for (const listener of listeners) listener(stamped)
   }
+  const regex = createRegexGuard((rule) => emit({ type: 'rule-stopped', rule }))
   const hooks = (): ProxyHooks => ({
     settings: () => intercept,
-    inScope: (url) => urlInScope(url, scope),
+    inScope: (url) => regex.inScope(url, scope),
     rules: () => rules,
+    rewrite: (text, direction, editBody) => applyMatchReplace(text, direction, rules, editBody, regex),
     nextId: allocateId,
     emit: (detail) => emit({ type: 'exchange', detail }),
     socketMessage(exchangeId, message) {
@@ -276,6 +279,7 @@ export async function startProxy(options: {
       intercept = { ...settings }
     },
     setTools(tools) {
+      if (JSON.stringify([scope, rules]) !== JSON.stringify([tools.scope, tools.rules])) regex.reset()
       scope = tools.scope
       rules = tools.rules
     },
@@ -296,7 +300,7 @@ export async function startProxy(options: {
       return pending.map(([key]) => key)
     },
     repeat(input) {
-      if (input.source === 'intruder' && !urlInScope(input.url, scope)) {
+      if (input.source === 'intruder' && !regex.inScope(input.url, scope)) {
         return Promise.resolve({
           ok: false,
           protocol: '',

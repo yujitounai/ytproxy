@@ -1,3 +1,5 @@
+import { PLAIN_REGEX, type RegexRunner } from './regex-runner.js'
+
 export type ScopeRule = {
   enabled: boolean
   host: string
@@ -25,7 +27,7 @@ export function scopeToStore(scope: ScopeSettings): ScopeSettings {
   }
 }
 
-export function urlInScope(url: string, scope: ScopeSettings): boolean {
+export function urlInScope(url: string, scope: ScopeSettings, regex: RegexRunner = PLAIN_REGEX): boolean {
   if (!scope.enabled) return true
   const active = scope.rules.filter((rule) => rule.enabled)
   if (active.length === 0) return false
@@ -36,7 +38,7 @@ export function urlInScope(url: string, scope: ScopeSettings): boolean {
     return false
   }
   const path = `${parsed.pathname}${parsed.search}`.slice(0, 2048)
-  return active.some((rule) => fieldMatches(parsed.hostname, rule.host, 'host') && fieldMatches(path, rule.path, 'path'))
+  return active.some((rule) => fieldMatches(parsed.hostname, rule.host, 'host', regex) && fieldMatches(path, rule.path, 'path', regex))
 }
 
 export function normalizeScope(value: unknown): { ok: true; scope: ScopeSettings } | { ok: false; error: string } {
@@ -87,10 +89,10 @@ function compiledField(pattern: string, kind: 'host' | 'path'): Compiled {
   return compiled
 }
 
-function fieldMatches(value: string, pattern: string, kind: 'host' | 'path'): boolean {
+function fieldMatches(value: string, pattern: string, kind: 'host' | 'path', regex: RegexRunner): boolean {
   const compiled = compiledField(pattern, kind)
   if (compiled.all) return true
-  return compiled.test?.test(value) ?? false
+  return compiled.test ? regex.test(compiled.test, value, { kind: 'scope', pattern }) : false
 }
 
 function compilable(pattern: string): boolean {
