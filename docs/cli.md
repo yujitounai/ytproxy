@@ -1,6 +1,6 @@
 # ytproxy CLI
 
-バージョン 0.6.1 のコマンド操作マニュアルです。標準出力は常に JSON 1 行です。エージェントはこのコマンドだけを使い、保存ログの本文は `log show` と `send` の結果から読みます。画面の操作は [gui.md](gui.md) です。
+バージョン 0.6.2 のコマンド操作マニュアルです。標準出力は常に JSON 1 行です。エージェントはこのコマンドだけを使い、保存ログの本文は `log show` と `send` の結果から読みます。画面の操作は [gui.md](gui.md) です。
 
 ## 呼び出し
 
@@ -75,7 +75,7 @@ npm run build:cli
 引数なし、`commands`、`-h`、`--help`、`--help-json` は、終了コード 0 で次の形を返します。
 
 ```json
-{"ok":true,"data":{"version":"0.6.1","commands":{},"fields":[],"output":"json","defaultLimit":20,"maxLimit":500,"maxFileMiB":64}}
+{"ok":true,"data":{"version":"0.6.2","commands":{},"fields":[],"output":"json","defaultLimit":20,"maxLimit":500,"maxFileMiB":64}}
 ```
 
 `commands` は各コマンドの書き方、`fields` は `list` と `show` で選べる要約項目です。
@@ -83,7 +83,7 @@ npm run build:cli
 ### `ytproxy --version`
 
 ```json
-{"ok":true,"data":{"version":"0.6.1"}}
+{"ok":true,"data":{"version":"0.6.2"}}
 ```
 
 終了コードは 0 です。

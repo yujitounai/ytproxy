@@ -1,6 +1,6 @@
 # ytProxy
 
-Version 0.6.1. A local HTTP proxy for manual testing, meant to run on your own Mac.
+Version 0.6.2. A local HTTP proxy for manual testing, meant to run on your own Mac.
 
 The default listen address is `127.0.0.1:8080`. You can change the IP address and port in Settings. If the chosen port is busy, the next 10 ports are tried. The address actually in use is shown at the top of the window. Choosing an address other than loopback asks you to confirm that machines outside this Mac can reach it before the listen address changes. Upstream certificate verification, Intercept, Scope, Match & Replace, and passive scan are kept in Settings and restored on the next launch.
 
