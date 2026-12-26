@@ -5,14 +5,17 @@ import { EMPTY_SCOPE } from '@shared/scope'
 import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings } from '@shared/types'
 import { BrowserAuth } from './BrowserAuth'
 import { BrowserChrome } from './BrowserChrome'
+import { DecoderContext, DecoderView } from './DecoderView'
 import { type FeaturePaneId, workbenchFeatures } from './features'
 import { IntruderView } from './IntruderView'
 import { ProxyView } from './ProxyView'
 import { RaceView } from './RaceView'
 import { RepeaterView } from './RepeaterView'
 import { SettingsView } from './SettingsView'
+import { loadIntruder, type RestoredIntruder } from './useIntruderStore'
+import { useRepeaterStore } from './useRepeaterStore'
 
-type PaneId = 'proxy' | 'repeater' | 'intruder' | 'race' | 'settings' | FeaturePaneId
+type PaneId = 'proxy' | 'repeater' | 'intruder' | 'race' | 'decoder' | 'settings' | FeaturePaneId
 
 export function App() {
   const view = new URLSearchParams(window.location.search).get('view')
@@ -36,6 +39,7 @@ function Workbench() {
     historySplit: false,
     error: null,
     cliCommand: null,
+    work: { mode: 'off', reason: null },
   })
   // 保存済みの設定を読み込むまでは設定画面を作らない(初期値のまま保存し直して上書きするのを防ぐ)。
   const [loaded, setLoaded] = useState(false)
@@ -44,12 +48,22 @@ function Workbench() {
   const [pane, setPane] = useState<PaneId>('proxy')
   const [repeater, dispatchRepeater] = useReducer(repeaterReducer, undefined, createRepeaterState)
   const repeaterTab = activeTab(repeater)
-  const repeatSendId = useRef(0)
+  // 保存済みの送信を読み込む前に送っても、番号が重ならないように時刻から始める。
+  const repeatSendId = useRef(Date.now())
+  useRepeaterStore(repeater, dispatchRepeater, repeatSendId)
   const [intruderUrl, setIntruderUrl] = useState('https://example.com/')
   const [intruderRequest, setIntruderRequest] = useState(DEFAULT_REPEATER_REQUEST)
   const [intruderEpoch, setIntruderEpoch] = useState(0)
+  // 引き継いだ結果を読み終わるまでは、Intruder の画面を作らない。
+  const [intruderWork, setIntruderWork] = useState<{ restored: RestoredIntruder | null; saving: boolean } | null>(null)
+  const intruderSent = useRef(false)
   const [raceSend, setRaceSend] = useState<{ nonce: number; url: string; requestText: string } | null>(null)
   const raceNonce = useRef(0)
+  const [decoderInput, setDecoderInput] = useState<{ nonce: number; text: string } | null>(null)
+  const sendToDecoder = useCallback((text: string) => {
+    setDecoderInput((current) => ({ nonce: (current?.nonce ?? 0) + 1, text }))
+    setPane('decoder')
+  }, [])
   const [removed] = useState(() => new Set<string>())
   const draftRef = useRef<{ key: string; text: string } | null>(null)
 
@@ -96,6 +110,27 @@ function Workbench() {
       unsub()
     }
   }, [removed])
+
+  useEffect(() => {
+    let active = true
+    void loadIntruder()
+      .then((restored) => {
+        // 読み込み中に Send to Intruder されていたら、そちらを使う。
+        if (!active || intruderSent.current) return
+        if (restored) {
+          setIntruderUrl(restored.saved.form.url)
+          setIntruderRequest(restored.saved.form.requestText)
+        }
+        setIntruderWork({ restored, saving: true })
+      })
+      .catch((cause: unknown) => {
+        console.error('[intruder]', cause)
+        if (active) setIntruderWork({ restored: null, saving: false })
+      })
+    return () => {
+      active = false
+    }
+  }, [])
 
   function rememberRemoved(item: InterceptItem) {
     removed.add(holdKey(item))
@@ -162,6 +197,8 @@ function Workbench() {
   function sendToIntruder(detail: { url: string; requestText: string }) {
     setIntruderUrl(detail.url)
     setIntruderRequest(detail.requestText)
+    intruderSent.current = true
+    setIntruderWork((current) => ({ restored: null, saving: current?.saving ?? true }))
     setIntruderEpoch((current) => current + 1)
     setPane('intruder')
   }
@@ -172,7 +209,7 @@ function Workbench() {
     setPane('race')
   }
 
-  return (
+  const content = (
     <div className="app">
       <header className="topbar">
         <strong>ytProxy</strong>
@@ -217,6 +254,9 @@ function Workbench() {
         <button type="button" className={pane === 'race' ? 'active' : ''} onClick={() => setPane('race')}>
           Race
         </button>
+        <button type="button" className={pane === 'decoder' ? 'active' : ''} onClick={() => setPane('decoder')}>
+          Decoder
+        </button>
         {workbenchFeatures
           .filter((feature) => feature.place === 'tools')
           .map((feature) => (
@@ -232,6 +272,11 @@ function Workbench() {
         </button>
       </header>
       {state.error ? <p className="banner">{state.error}</p> : null}
+      {state.work.mode === 'busy' ? (
+        <p className="banner">ほかの ytProxy が残した作業を使っています。この画面の作業は、終了すると消えます。</p>
+      ) : state.work.mode === 'broken' ? (
+        <p className="banner">残した作業を使えません({state.work.reason})。この画面の作業は、終了すると消えます。Settings で引き継ぎをオフにすると、そのファイルを消します。</p>
+      ) : null}
       {state.slowRules.length > 0 ? (
         <p className="banner">
           時間がかかりすぎる正規表現を止めました: {state.slowRules.map((rule) => `${rule.kind === 'scope' ? 'Scope' : 'Match & Replace'}「${rule.pattern}」`).join('、')}。Settings で直すまで、このルールは使いません。
@@ -253,6 +298,7 @@ function Workbench() {
           loadDetail={loadDetail}
           scope={state.scope ?? EMPTY_SCOPE}
           slowRules={state.slowRules}
+          insecure={!state.verifyUpstream}
           split={state.historySplit}
           search={searchHistory}
           onAnnotate={async (id, patch) => {
@@ -270,6 +316,7 @@ function Workbench() {
           onEdit={(patch) => dispatchRepeater({ type: 'edit', tabId: repeaterTab.id, ...patch })}
           onSend={() => void send()}
           onSendToIntruder={() => sendToIntruder(currentMessage(repeaterTab))}
+          insecure={!state.verifyUpstream}
         />
       ) : null}
       {loaded ? (
@@ -285,6 +332,10 @@ function Workbench() {
             onPassiveScan={(enabled) => {
               void window.webproxy?.setPassiveScan(enabled)?.then((next) => setState(withTools(next)))
             }}
+            onKeepWork={async (keep) => {
+              const next = await window.webproxy?.setKeepWork(keep)
+              if (next) setState(withTools(next))
+            }}
             onHistorySplit={(enabled) => {
               void window.webproxy?.setHistorySplit(enabled)?.then((next) => setState(withTools(next)))
             }}
@@ -299,17 +350,27 @@ function Workbench() {
       <div className={pane === 'race' ? 'pane-slot' : 'pane-slot hidden'}>
         <RaceView incoming={raceSend} />
       </div>
+      <div className={pane === 'decoder' ? 'pane-slot' : 'pane-slot hidden'}>
+        <DecoderView incoming={decoderInput} />
+      </div>
       <div className={pane === 'intruder' ? 'pane-slot' : 'pane-slot hidden'}>
-        <IntruderView
-          key={intruderEpoch}
-          url={intruderUrl}
-          requestText={intruderRequest}
-          onChangeUrl={setIntruderUrl}
-          onChangeRequest={setIntruderRequest}
-        />
+        {intruderWork ? (
+          <IntruderView
+            key={intruderEpoch}
+            url={intruderUrl}
+            requestText={intruderRequest}
+            onChangeUrl={setIntruderUrl}
+            onChangeRequest={setIntruderRequest}
+            restored={intruderWork.restored}
+            saving={intruderWork.saving}
+          />
+        ) : (
+          <p className="empty-pane">前回の結果を読み込んでいます。</p>
+        )}
       </div>
     </div>
   )
+  return <DecoderContext value={sendToDecoder}>{content}</DecoderContext>
 }
 
 function withTools(state: AppState): AppState {
@@ -320,6 +381,7 @@ function withTools(state: AppState): AppState {
     slowRules: state.slowRules ?? [],
     passiveScan: state.passiveScan ?? false,
     historySplit: state.historySplit ?? false,
+    work: state.work ?? { mode: 'off', reason: null },
   }
 }
 

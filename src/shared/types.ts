@@ -144,6 +144,9 @@ export type RepeatResult = {
   durationMs: number
 }
 
+// off: 終了すると消える。on: 次の起動へ引き継ぐ。busy: ほかの ytProxy が使用中。broken: 残したファイルを開けない、または消せない。
+export type WorkState = { mode: 'off' | 'on' | 'busy' | 'broken'; reason: string | null }
+
 export type AppState = {
   host: string
   port: number | null
@@ -159,6 +162,7 @@ export type AppState = {
   historySplit: boolean
   error: string | null
   cliCommand: string | null
+  work: WorkState
 }
 
 export type BrowserTab = {

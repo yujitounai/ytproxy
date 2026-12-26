@@ -1,8 +1,18 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { convert, DECODE_LABELS, ENCODE_LABELS, toBytes, toText, type DecoderKind } from '@shared/decoder'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent, type RefObject } from 'react'
+import { ContextMenu } from './ContextMenu'
+import { DecoderContext } from './DecoderView'
 import { hexText, prettyText } from './format'
 import { FIND_MATCH_LIMIT, findTextMatches } from './text-find'
 
 type Mode = 'raw' | 'pretty' | 'hex'
+
+// JWT は表示用の文章になるので、その場の置き換えには出さない。
+const { 'jwt-decode': _, ...DECODE_IN_PLACE } = DECODE_LABELS
+const CONVERT_GROUPS = [
+  ['Decode', DECODE_IN_PLACE],
+  ['Encode', ENCODE_LABELS],
+] as const
 
 export function MessagePane(props: {
   text: string
@@ -19,6 +29,10 @@ export function MessagePane(props: {
   const [query, setQuery] = useState('')
   const [active, setActive] = useState(0)
   const [jump, setJump] = useState(0)
+  const [menu, setMenu] = useState<{ x: number; y: number; selected: boolean } | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
+  const [convertNote, setConvertNote] = useState<string | null>(null)
+  const sendToDecoder = useContext(DecoderContext)
   const viewRef = useRef<HTMLPreElement>(null)
   const backRef = useRef<HTMLPreElement>(null)
   const areaRef = useRef<HTMLTextAreaElement>(null)
@@ -30,6 +44,8 @@ export function MessagePane(props: {
 
   useEffect(() => {
     setMode('raw')
+    setConvertNote(null)
+    setMenu(null)
     // 別のメッセージへ移ったら、前のメッセージで見ていた番号ではなく、先頭の一致から見る。
     setActive(0)
   }, [props.resetKey])
@@ -57,6 +73,37 @@ export function MessagePane(props: {
   function setArea(node: HTMLTextAreaElement | null) {
     areaRef.current = node
     if (props.textareaRef) props.textareaRef.current = node
+  }
+
+  function selectedText(): string {
+    const area = areaRef.current
+    if (editing && area) return area.value.slice(area.selectionStart, area.selectionEnd)
+    const selection = window.getSelection()
+    return selection && viewRef.current?.contains(selection.anchorNode) && viewRef.current.contains(selection.focusNode) ? selection.toString() : ''
+  }
+
+  function openMenu(event: MouseEvent) {
+    event.preventDefault()
+    setMenu({ x: event.clientX, y: event.clientY, selected: selectedText() !== '' })
+  }
+
+  function convertSelection(kind: DecoderKind) {
+    setMenu(null)
+    const area = areaRef.current
+    const selected = selectedText()
+    if (!area || !selected) return
+    const result = convert(kind, toBytes(selected))
+    const text = result.ok ? toText(result.bytes) : null
+    if (!result.ok || text === null) {
+      setConvertNote(result.ok ? '結果がバイナリなので、ここには入れられません。To Decoder で中身を見られます。' : result.error)
+      return
+    }
+    setConvertNote(null)
+    const start = area.selectionStart
+    area.focus()
+    // 入力として差し替えると、⌘Z で戻せる。
+    document.execCommand(text ? 'insertText' : 'delete', false, text)
+    area.setSelectionRange(start, start + text.length)
   }
 
   function reveal() {
@@ -90,6 +137,17 @@ export function MessagePane(props: {
             </button>
           ))}
         </div>
+        {sendToDecoder && mode !== 'hex' ? (
+          <button
+            type="button"
+            title="選んだ文字を Decoder で開きます。選んでいなければ全体を送ります"
+            // 押しても文字の選択を外さない。
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => sendToDecoder(selectedText() || shown)}
+          >
+            To Decoder
+          </button>
+        ) : null}
         {props.searchable ? (
           <div className="find-bar">
             <input
@@ -119,6 +177,7 @@ export function MessagePane(props: {
           </div>
         ) : null}
       </div>
+      {convertNote ? <p className="note">{convertNote}</p> : null}
       {props.readOnly ? <p className="note">バイナリまたは途中で切れた本文です。Forward は受信したバイト列をそのまま送ります。</p> : null}
       {mode !== 'raw' ? <p className="note">表示用のテキストです。転送に使うのは Raw の内容です。</p> : null}
       {editing ? (
@@ -143,11 +202,41 @@ export function MessagePane(props: {
               back.scrollLeft = event.currentTarget.scrollLeft
             }}
             onChange={(event) => props.onChange?.(event.target.value)}
+            onContextMenu={openMenu}
           />
         </div>
       ) : (
         <pre ref={viewRef}>{body}</pre>
       )}
+      {editing && menu ? (
+        <ContextMenu x={menu.x} y={menu.y} className="convert-menu" onClose={closeMenu}>
+          {menu.selected ? null : <p className="muted">文字を選ぶと変換できます</p>}
+          <div className="convert-groups">
+            {CONVERT_GROUPS.map(([group, labels]) => (
+              <div key={group} role="group" aria-label={group}>
+                <span className="muted">{group}</span>
+                {Object.entries(labels).map(([kind, label]) => (
+                  <button key={kind} type="button" role="menuitem" disabled={!menu.selected} onClick={() => convertSelection(kind as DecoderKind)}>
+                    {label}
+                  </button>
+                ))}
+              </div>
+            ))}
+          </div>
+          {sendToDecoder ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setMenu(null)
+                sendToDecoder(selectedText() || shown)
+              }}
+            >
+              To Decoder
+            </button>
+          ) : null}
+        </ContextMenu>
+      ) : null}
     </div>
   )
 }

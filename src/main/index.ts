@@ -6,11 +6,14 @@ import { loadCertificateAuthority } from './ca.js'
 import { addWindowsUserPath, installPackagedCli, readCliChoice, readMacPathFiles, writeCliChoice } from './cli-command.js'
 import { readProxyLog, writeProxyLog } from './log-file.js'
 import { readSettings, writeSettings } from './settings-file.js'
-import { discardSession, openSessionLog, type SessionLog } from './session-log.js'
+import type { SessionLog } from './session-log.js'
+import { openWorkspace, type Workspace } from './workspace.js'
 import { createBrowser } from './browser.js'
 import { createPassiveWatch } from '../features/passive-scan/watch.js'
 import type { SlowRule } from '../shared/regex-runner.js'
 import { createRegexGuard } from '../proxy/regex-guard.js'
+import type { IntruderPatch } from '../shared/intruder-saved.js'
+import type { RepeaterPatch } from '../shared/repeater-saved.js'
 import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
 import type { SendGroupResponse } from '../shared/group-send.js'
 import { prepareGroup, type SendGroupMode } from '../shared/group-send.js'
@@ -38,6 +41,7 @@ let port: number | null = null
 let intercept: InterceptSettings = { requests: false, responses: false }
 let error: string | null = null
 let cliCommand: string | null = null
+let workspace: Workspace | null = null
 let session: SessionLog | null = null
 let nextHistoryId = 1
 let historyGeneration = 1
@@ -93,6 +97,7 @@ function state(): AppState {
     historySplit: saved.historySplit,
     error,
     cliCommand,
+    work: workspace?.state() ?? { mode: 'off', reason: null },
   }
 }
 
@@ -377,7 +382,7 @@ function loadRenderer(window: BrowserWindow, view: 'app' | 'browser' | 'auth'): 
   void window.loadFile(join(__dirname, '../renderer/index.html'), { query: { view } })
 }
 
-function createSession(): SessionLog {
+function createWorkspace(): Workspace {
   const dir = join(app.getPath('temp'), 'ytProxy')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   // 既存のディレクトリでも、他ユーザーから通信履歴を読めないようにする。
@@ -386,7 +391,7 @@ function createSession(): SessionLog {
     if (!deadSessionFile(name)) continue
     rmSync(join(dir, name), { force: true })
   }
-  return openSessionLog(join(dir, `session-${process.pid}.sqlite3`))
+  return openWorkspace({ workDir: join(app.getPath('userData'), 'work'), tempFile: join(dir, `session-${process.pid}.sqlite3`) })
 }
 
 function deadSessionFile(name: string): boolean {
@@ -456,7 +461,8 @@ function resolvePreload(): string {
 
 app.whenReady().then(() => {
   try {
-    session = createSession()
+    workspace = createWorkspace()
+    session = workspace.session()
     nextHistoryId = session.maxId() + 1
     console.log(`[webproxy] session ${session.filePath}`)
   } catch (cause) {
@@ -486,9 +492,9 @@ app.on('before-quit', () => {
 })
 
 app.on('will-quit', () => {
-  if (!session) return
-  discardSession(session)
   session = null
+  workspace?.finish()
+  workspace = null
 })
 
 ipcMain.handle('state:get', () => state())
@@ -647,6 +653,52 @@ ipcMain.handle('settings:apply', async (_event, input: unknown) => {
   }
   return state()
 })
+ipcMain.handle('work:set', (_event, keep: unknown) => {
+  if (typeof keep !== 'boolean') throw new Error('作業の引き継ぎの指定が正しくありません')
+  if (!workspace) throw new Error('履歴を開けていないので切り替えられません')
+  try {
+    workspace.setKeep(keep)
+  } finally {
+    session = workspace.session()
+    // 走査は前のファイルを読んでいるので、新しいファイルから続ける。
+    if (saved.passiveScan) passive.setEnabled(true)
+    publishState()
+  }
+  return state()
+})
+ipcMain.handle('repeater:load', () => session?.repeater.load() ?? null)
+ipcMain.handle('repeater:save', (_event, patch: RepeaterPatch) => saveWork('Repeater', () => session?.repeater.save(patch)))
+ipcMain.on('repeater:flush', (event, patch: RepeaterPatch) => {
+  event.returnValue = flushWork('Repeater', () => session?.repeater.save(patch))
+})
+ipcMain.handle('intruder:load', () => session?.intruder.load() ?? null)
+ipcMain.handle('intruder:rows', (_event, from: unknown) => (typeof from === 'number' && Number.isInteger(from) ? (session?.intruder.rows(from) ?? []) : []))
+ipcMain.handle('intruder:save', (_event, patch: IntruderPatch) => saveWork('Intruder', () => session?.intruder.save(patch)))
+ipcMain.on('intruder:flush', (event, patch: IntruderPatch) => {
+  event.returnValue = flushWork('Intruder', () => session?.intruder.save(patch))
+})
+
+function saveWork(name: string, write: () => void): void {
+  try {
+    write()
+  } catch (cause) {
+    console.error(`[${name}]`, cause)
+    error = `${name} の保存に失敗しました: ${cause instanceof Error ? cause.message : String(cause)}`
+    publishState()
+    throw cause
+  }
+}
+
+// 画面を閉じる直前の分。書き終わるまで画面を待たせる。閉じる途中なので、失敗しても知らせる先は無い。
+function flushWork(name: string, write: () => void): boolean {
+  try {
+    saveWork(name, write)
+    return true
+  } catch {
+    return false
+  }
+}
+
 ipcMain.handle('scope:check', (_event, urls: unknown) => {
   if (!Array.isArray(urls) || !urls.every((url) => typeof url === 'string')) throw new Error('URL の一覧が正しくありません')
   return scopeGuard.scopeVerdicts(urls, saved.scope)

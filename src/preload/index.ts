@@ -1,5 +1,8 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { SendGroupMode, SendGroupResponse } from '../shared/group-send.js'
+import type { AttackRow } from '../shared/intruder-results.js'
+import type { IntruderPatch, SavedIntruder } from '../shared/intruder-saved.js'
+import type { RepeaterPatch, StoredRepeater } from '../shared/repeater-saved.js'
 import type { ProxySettings } from '../shared/settings.js'
 import type { AppState, BrowserAuthPrompt, BrowserCommand, BrowserTab, ExchangeDetail, HistoryHit, HistoryLabel, HistorySummary, InterceptItem, InterceptSettings, PassiveFinding, RepeatResult, UiEvent, WebSocketLog } from '../shared/types.js'
 
@@ -17,6 +20,18 @@ const api = {
   getIntercepts: (): Promise<InterceptItem[]> => ipcRenderer.invoke('intercepts:get'),
   getTabs: (): Promise<BrowserTab[]> => ipcRenderer.invoke('browser:tabs'),
   applySettings: (settings: ProxySettings & { toolsOnly?: boolean }): Promise<AppState> => ipcRenderer.invoke('settings:apply', settings),
+  setKeepWork: (keep: boolean): Promise<AppState> => ipcRenderer.invoke('work:set', keep),
+  loadRepeater: (): Promise<StoredRepeater | null> => ipcRenderer.invoke('repeater:load'),
+  saveRepeater: (patch: RepeaterPatch): Promise<void> => ipcRenderer.invoke('repeater:save', patch),
+  flushRepeater: (patch: RepeaterPatch): void => {
+    ipcRenderer.sendSync('repeater:flush', patch)
+  },
+  loadIntruder: (): Promise<Omit<SavedIntruder, 'rows'> | null> => ipcRenderer.invoke('intruder:load'),
+  loadIntruderRows: (from: number): Promise<AttackRow[]> => ipcRenderer.invoke('intruder:rows', from),
+  saveIntruder: (patch: IntruderPatch): Promise<void> => ipcRenderer.invoke('intruder:save', patch),
+  flushIntruder: (patch: IntruderPatch): void => {
+    ipcRenderer.sendSync('intruder:flush', patch)
+  },
   checkScope: (urls: string[]): Promise<boolean[]> => ipcRenderer.invoke('scope:check', urls),
   setIntercept: (settings: InterceptSettings): Promise<AppState> => ipcRenderer.invoke('intercept:set', settings),
   setPassiveScan: (enabled: boolean): Promise<AppState> => ipcRenderer.invoke('passive-scan:set', enabled),

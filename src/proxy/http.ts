@@ -1,7 +1,8 @@
 import zlib from 'node:zlib'
+import { splitEditorMessage, type HeaderField } from '../shared/editor-message.js'
 import type { ByteQueue } from './queue.js'
 
-export type HeaderField = { name: string; value: string }
+export type { HeaderField }
 
 export type BodyMode =
   | { type: 'empty' }
@@ -409,27 +410,7 @@ export function formatMessage(startLine: string, headers: HeaderField[], bodyTex
 }
 
 export function parseEditorMessage(text: string): { startLine: string; headers: HeaderField[]; body: Buffer } {
-  const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
-  const splitAt = normalized.indexOf('\n\n')
-  const head = splitAt === -1 ? normalized : normalized.slice(0, splitAt)
-  const bodyText = splitAt === -1 ? '' : normalized.slice(splitAt + 2)
-  const lines = head.split('\n')
-  const startLine = lines[0] ?? ''
-  const headers: HeaderField[] = []
-  for (const line of lines.slice(1)) {
-    if (!line) continue
-    if (line.startsWith(' ') || line.startsWith('\t')) {
-      const previous = headers[headers.length - 1]
-      if (previous) previous.value += ' ' + line.trim()
-      continue
-    }
-    const colon = line.indexOf(':')
-    if (colon <= 0) continue
-    const name = line.slice(0, colon).trim()
-    let value = line.slice(colon + 1)
-    if (value.startsWith(' ')) value = value.slice(1)
-    if (name) headers.push({ name, value })
-  }
+  const { startLine, headers, bodyText } = splitEditorMessage(text)
   return { startLine, headers, body: Buffer.from(bodyText, 'utf8') }
 }
 

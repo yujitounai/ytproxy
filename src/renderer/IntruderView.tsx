@@ -21,20 +21,20 @@ import {
   createGrep,
   EMPTY_GREP,
   nextSort,
-  type AttackResult,
+  type AttackRow,
   type Grep,
   type GrepConfig,
   type ResultShow,
   type ResultSort,
   type SortKey,
 } from '@shared/intruder-results'
+import { DEFAULT_INTRUDER_FORM, type IntruderForm } from '@shared/intruder-saved'
 import { createExtractor, type Extractor } from './grep-extract'
 import GrepWorker from './grep-worker?worker&inline'
 import { MessagePane } from './MessagePane'
+import { useIntruderStore, type RestoredIntruder } from './useIntruderStore'
 
 const ROW_HEIGHT = 28
-
-type AttackRow = AttackResult & { error: string | null; requestText: string }
 
 const NO_GREP: Grep = { config: EMPTY_GREP, read: () => ({ matches: null, extracted: undefined }), put: () => {} }
 
@@ -43,27 +43,37 @@ export function IntruderView(props: {
   requestText: string
   onChangeUrl: (value: string) => void
   onChangeRequest: (value: string) => void
+  // 前回から引き継いだ内容。画面を作るときにだけ使う。
+  restored: RestoredIntruder | null
+  // 読み込めなかったときは、残っている内容を上書きしない。
+  saving: boolean
 }) {
-  const [attack, setAttack] = useState<AttackType>('sniper')
-  const [autoPath, setAutoPath] = useState(false)
-  const [autoHeaders, setAutoHeaders] = useState(false)
-  const [mode, setMode] = useState<'single' | 'parallel'>('single')
-  const [threads, setThreads] = useState('5')
-  const [delay, setDelay] = useState('0')
-  const [sets, setSets] = useState<PayloadSet[]>([emptyPayloadSet()])
-  const [payloadFiles, setPayloadFiles] = useState<string[]>([])
-  const [rows, setRows] = useState<AttackRow[]>([])
-  const [selected, setSelected] = useState(0)
-  const [sort, setSort] = useState<ResultSort>(null)
-  const [show, setShow] = useState<ResultShow>('all')
-  const [grepDraft, setGrepDraft] = useState<GrepConfig>(EMPTY_GREP)
-  const [grep, setGrep] = useState<Grep>(NO_GREP)
+  const [initial] = useState(() => props.restored?.saved.form ?? DEFAULT_INTRUDER_FORM)
+  const [attack, setAttack] = useState<AttackType>(initial.attack)
+  const [autoPath, setAutoPath] = useState(initial.autoPath)
+  const [autoHeaders, setAutoHeaders] = useState(initial.autoHeaders)
+  const [mode, setMode] = useState<'single' | 'parallel'>(initial.mode)
+  const [threads, setThreads] = useState(initial.threads)
+  const [delay, setDelay] = useState(initial.delay)
+  const [sets, setSets] = useState<PayloadSet[]>(() => props.restored?.saved.sets ?? [emptyPayloadSet()])
+  const [payloadFiles, setPayloadFiles] = useState<string[]>(initial.payloadFiles)
+  const [rows, setRows] = useState<AttackRow[]>(() => props.restored?.saved.rows ?? [])
+  // 攻撃ごとに変える番号。保存する側が、前の結果を消す合図に使う。
+  const [batch, setBatch] = useState(0)
+  const [selected, setSelected] = useState(initial.selected)
+  const [sort, setSort] = useState<ResultSort>(initial.sort)
+  const [show, setShow] = useState<ResultShow>(initial.show)
+  const [grepDraft, setGrepDraft] = useState<GrepConfig>(initial.grep)
+  const [grep, setGrep] = useState<Grep>(() => {
+    const made = createGrep(initial.grep)
+    return made.ok ? made.grep : NO_GREP
+  })
   const [grepError, setGrepError] = useState<string | null>(null)
   const [grepStopped, setGrepStopped] = useState<string | null>(null)
   const extractorRef = useRef<Extractor | null>(null)
   const [side, setSide] = useState<'request' | 'response'>('response')
   const [running, setRunning] = useState(false)
-  const [notice, setNotice] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(props.restored?.interrupted ? '前回の攻撃は途中で終わっています。結果の無い行は空欄です。Start attack を押すと、最初から送り直します。' : null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewHeight, setViewHeight] = useState(240)
   const requestRef = useRef<HTMLTextAreaElement>(null)
@@ -77,6 +87,13 @@ export function IntruderView(props: {
     stopRef.current = true
     runRef.current += 1
   }, [])
+
+  const { url, requestText } = props
+  const form = useMemo<IntruderForm>(
+    () => ({ url, requestText, attack, autoPath, autoHeaders, mode, threads, delay, payloadFiles, grep: grep.config, sort, show, selected }),
+    [url, requestText, attack, autoPath, autoHeaders, mode, threads, delay, payloadFiles, grep.config, sort, show, selected],
+  )
+  useIntruderStore(useMemo(() => ({ form, sets, rows, batch }), [form, sets, rows, batch]), props.restored, props.saving)
 
   const positions = positionCount(props.requestText)
   const setsNeeded = attack === 'sniper' || attack === 'battering-ram' ? 1 : Math.max(positions, 1)
@@ -201,6 +218,7 @@ export function IntruderView(props: {
     if (renewed.ok) setGrep(renewed.grep)
     setGrepStopped(null)
     setSelected(0)
+    setBatch((current) => current + 1)
     setRows(
       plan.requests.map((item, index) => ({
         index,

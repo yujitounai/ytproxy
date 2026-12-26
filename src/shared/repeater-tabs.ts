@@ -21,6 +21,7 @@ export type RepeaterTab = {
 export type RepeaterState = { tabs: RepeaterTab[]; activeId: number; nextId: number }
 
 export type RepeaterAction =
+  | { type: 'restore'; state: RepeaterState }
   | ({ type: 'open' } & Message)
   | { type: 'add' }
   | { type: 'select'; tabId: number }
@@ -36,6 +37,8 @@ export function createRepeaterState(): RepeaterState {
 
 export function repeaterReducer(state: RepeaterState, action: RepeaterAction): RepeaterState {
   switch (action.type) {
+    case 'restore':
+      return joinRestored(action.state, state)
     case 'open': {
       const draft = { url: action.url, requestText: action.requestText, base: null }
       const active = activeTab(state)
@@ -128,6 +131,16 @@ export function tabLabel(tab: RepeaterTab): string {
 
 function blankTab(id: number): RepeaterTab {
   return { id, sends: [], at: null, draft: { url: DEFAULT_REPEATER_URL, requestText: DEFAULT_REPEATER_REQUEST, base: null } }
+}
+
+// 読み込みを待つ間に開いたり編集したりしたタブは、戻したタブの後ろに残す。番号は重ならないように付け直す。
+function joinRestored(restored: RepeaterState, current: RepeaterState): RepeaterState {
+  return current.tabs
+    .filter((tab) => !untouched(tab))
+    .reduce((state, tab) => {
+      const id = state.nextId
+      return { tabs: [...state.tabs, { ...tab, id }], activeId: tab.id === current.activeId ? id : state.activeId, nextId: id + 1 }
+    }, restored)
 }
 
 function untouched(tab: RepeaterTab): boolean {

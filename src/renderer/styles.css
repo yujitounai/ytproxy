@@ -36,11 +36,16 @@ button.danger { background: #6b2a2a; border-color: #a34a4a; }
   gap: 8px;
 }
 .topbar {
-  height: 48px;
-  padding: 0 12px;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-height: 48px;
+  padding: 4px 12px;
+  font-size: 13px;
+  white-space: nowrap;
   border-bottom: 1px solid #2c2c2c;
   background: #1b1b1b;
 }
+.topbar button { padding: 4px 6px; }
 .spacer { flex: 1; }
 .muted { color: #9a9a9a; font-size: 12px; }
 .cli-command { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -289,3 +294,14 @@ body:has(.browser-chrome) { overflow: hidden; background: transparent; }
 .scan-match { margin: 0 12px; font-size: 12px; color: #f0e2c8; word-break: break-all; }
 .message mark { background: #8a5a12; color: inherit; }
 .message mark.active { background: #e0a24a; color: #1a1a1a; }
+.convert-groups { display: flex; gap: 4px; border-bottom: 1px solid #2c2c2c; margin-bottom: 4px; padding-bottom: 4px; }
+.convert-groups > div { min-width: 120px; }
+.convert-menu .muted { display: block; margin: 0; padding: 4px 10px; }
+.decoder { display: flex; flex-direction: column; min-height: 0; flex: 1; overflow: auto; gap: 8px; padding-bottom: 16px; }
+.decoder-input { flex: none; height: 140px; resize: vertical; width: auto; margin: 0 12px; }
+.decoder-step { display: flex; flex-direction: column; flex: none; gap: 6px; margin: 0 12px; }
+.decoder-step pre { flex: none; max-height: 320px; }
+.decoder-step .note { margin: 0; }
+.decoder-head, .decoder-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: none; font-size: 12px; }
+.decoder-head select { background: #101010; border: 1px solid #343434; border-radius: 6px; padding: 4px 8px; color: inherit; }
+.decoder-actions { padding: 0 12px; }

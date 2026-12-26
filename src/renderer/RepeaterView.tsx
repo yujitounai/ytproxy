@@ -1,5 +1,6 @@
-import { useLayoutEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { canMove, currentMessage, isPending, position, shownSend, tabLabel, type RepeaterTab } from '@shared/repeater-tabs'
+import { copyCurl } from './clipboard'
 import { MessagePane } from './MessagePane'
 
 export function RepeaterView(props: {
@@ -12,18 +13,23 @@ export function RepeaterView(props: {
   onEdit: (patch: { url?: string; requestText?: string }) => void
   onSend: () => void
   onSendToIntruder: () => void
+  insecure: boolean
 }) {
   const { tab } = props
   const { url, requestText } = currentMessage(tab)
   const pending = isPending(tab)
   const shown = shownSend(tab)
   const result = shown?.result ?? null
+  const [copyNote, setCopyNote] = useState<string | null>(null)
   const activeRef = useRef<HTMLDivElement>(null)
 
   // 履歴から開いたタブは右端に増える。隠れていれば見える所まで送る。
   useLayoutEffect(() => {
     activeRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [tab.id])
+
+  // 内容が変わったら、前のコピーの知らせは消す。
+  useEffect(() => setCopyNote(null), [tab.id, url, requestText])
 
   return (
     <div className="repeater">
@@ -69,7 +75,11 @@ export function RepeaterView(props: {
             <button type="button" disabled={!requestText.trim()} onClick={props.onSendToIntruder}>
               Send to Intruder
             </button>
+            <button type="button" disabled={!url.trim() || !requestText.trim()} onClick={() => void copyCurl({ url, requestText, insecure: props.insecure }).then(setCopyNote)}>
+              Copy as curl
+            </button>
           </div>
+          {copyNote ? <p className="note">{copyNote}</p> : null}
           <label className="url-field">
             URL
             <input value={url} spellCheck={false} onChange={(event) => props.onEdit({ url: event.target.value })} />

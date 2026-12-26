@@ -10,7 +10,10 @@ export function prettyText(text: string): string {
 }
 
 export function hexText(text: string): string {
-  const bytes = new TextEncoder().encode(text)
+  return hexBytes(new TextEncoder().encode(text))
+}
+
+export function hexBytes(bytes: Uint8Array): string {
   if (bytes.length === 0) return ''
   const lines: string[] = []
   for (let offset = 0; offset < bytes.length; offset += 16) {

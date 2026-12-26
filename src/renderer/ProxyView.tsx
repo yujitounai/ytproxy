@@ -3,6 +3,8 @@ import { matchesSummary, type HistoryFilter } from '@shared/history-filter'
 import type { SlowRule } from '@shared/regex-runner'
 import type { ScopeSettings } from '@shared/scope'
 import { HISTORY_LABEL_NAMES, HISTORY_LABELS, NOTE_LIMIT, type ExchangeDetail, type HistoryHit, type HistoryLabel, type HistorySummary, type InterceptItem, type WebSocketLog } from '@shared/types'
+import { copyCurl, copyText } from './clipboard'
+import { ContextMenu } from './ContextMenu'
 import { MessagePane } from './MessagePane'
 import { useScopeCheck } from './useScopeCheck'
 
@@ -26,6 +28,7 @@ export function ProxyView(props: {
   onClearHistory: () => Promise<void>
   scope: ScopeSettings
   slowRules: SlowRule[]
+  insecure: boolean
   split: boolean
   search: (text: string) => Promise<HistoryHit[]>
   onAnnotate: (id: number, patch: { label?: HistoryLabel | ''; note?: string }) => Promise<void>
@@ -188,6 +191,11 @@ export function ProxyView(props: {
     if (target === 'repeater') props.onSendToRepeater(detail)
     else if (target === 'intruder') props.onSendToIntruder(detail)
     else props.onSendToRace(detail)
+  }
+
+  async function copyRowCurl(id: number) {
+    const detail = await props.loadDetail(id).catch(() => null)
+    setSaveNote(detail?.requestText ? await copyCurl({ url: detail.url, requestText: detail.requestText, insecure: props.insecure }) : 'curl にできるリクエストがありません')
   }
 
   async function copyPart(id: number, part: 'request' | 'response' | 'both') {
@@ -411,6 +419,12 @@ export function ProxyView(props: {
               const id = menu.item.id
               setMenu(null)
               void copyPart(id, part)
+            }}
+            onCopyCurl={() => {
+              if (!menu.item) return
+              const id = menu.item.id
+              setMenu(null)
+              void copyRowCurl(id)
             }}
             onOpenLog={() => void openLog()}
             onSaveLog={() => void saveLog()}
@@ -655,45 +669,15 @@ function HistoryMenu(props: {
   onSendToRace: () => void
   onCopyUrl: () => void
   onCopyPart: (part: 'request' | 'response' | 'both') => void
+  onCopyCurl: () => void
   onOpenLog: () => void
   onSaveLog: () => void
   saving: boolean
   onLabel: (label: HistoryLabel | '') => void
   onClearHistory: () => void
 }) {
-  const ref = useRef<HTMLDivElement>(null)
-  const [point, setPoint] = useState({ x: props.menu.x, y: props.menu.y })
-
-  useLayoutEffect(() => {
-    const node = ref.current
-    if (!node) return
-    const rect = node.getBoundingClientRect()
-    setPoint({
-      x: Math.max(8, Math.min(props.menu.x, window.innerWidth - rect.width - 8)),
-      y: Math.max(8, Math.min(props.menu.y, window.innerHeight - rect.height - 8)),
-    })
-  }, [props.menu.x, props.menu.y])
-
-  useEffect(() => {
-    const onPointer = (event: MouseEvent) => {
-      if (ref.current?.contains(event.target as Node)) return
-      props.onClose()
-    }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') props.onClose()
-    }
-    window.addEventListener('mousedown', onPointer)
-    window.addEventListener('keydown', onKey)
-    window.addEventListener('blur', props.onClose)
-    return () => {
-      window.removeEventListener('mousedown', onPointer)
-      window.removeEventListener('keydown', onKey)
-      window.removeEventListener('blur', props.onClose)
-    }
-  }, [props])
-
   return (
-    <div ref={ref} className="context-menu" role="menu" style={{ left: point.x, top: point.y }}>
+    <ContextMenu x={props.menu.x} y={props.menu.y} onClose={props.onClose}>
       <button type="button" role="menuitem" disabled={!props.menu.item} onClick={props.onSendToRepeater}>
         Send to Repeater
       </button>
@@ -714,6 +698,9 @@ function HistoryMenu(props: {
       </button>
       <button type="button" role="menuitem" disabled={!props.menu.item} onClick={() => props.onCopyPart('both')}>
         Copy request & response
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item} onClick={props.onCopyCurl}>
+        Copy as curl
       </button>
       <div className="label-menu" role="group" aria-label="色ラベル">
         {HISTORY_LABELS.map((color) => (
@@ -740,7 +727,7 @@ function HistoryMenu(props: {
       <button type="button" role="menuitem" disabled={!props.canClear || props.saving} onClick={props.onClearHistory}>
         Clear history
       </button>
-    </div>
+    </ContextMenu>
   )
 }
 
@@ -812,25 +799,6 @@ function InterceptEditor(props: {
       />
     </>
   )
-}
-
-async function copyText(value: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(value)
-    return
-  } catch {
-    // クリップボード API が使えない描画プロセスでは、選択範囲のコピーに戻す。
-  }
-  const area = document.createElement('textarea')
-  area.value = value
-  area.setAttribute('readonly', '')
-  area.style.position = 'fixed'
-  area.style.left = '-9999px'
-  document.body.appendChild(area)
-  area.select()
-  const copied = document.execCommand('copy')
-  area.remove()
-  if (!copied) throw new Error('copy failed')
 }
 
 function mergeSocketMessages(stored: WebSocketLog[], live: WebSocketLog[]): WebSocketLog[] {

@@ -12,6 +12,7 @@ export function SettingsView(props: {
   onIntercept: (settings: InterceptSettings) => void
   onPassiveScan: (enabled: boolean) => void
   onHistorySplit: (enabled: boolean) => void
+  onKeepWork: (keep: boolean) => Promise<void>
 }) {
   const [host, setHost] = useState(props.state.host)
   const [port, setPort] = useState(String(props.state.preferredPort))
@@ -21,6 +22,8 @@ export function SettingsView(props: {
   const [rules, setRules] = useState<MatchReplaceRule[]>(props.state.rules ?? [])
   const [applying, setApplying] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const [switchingWork, setSwitchingWork] = useState(false)
+  const [workNote, setWorkNote] = useState<string | null>(null)
   const [toolsNote, setToolsNote] = useState<string | null>(null)
   // 最後に保存した(または読み込んだ)Scope と置換ルール。同じ内容なら保存しない。
   const toolsKey = (enabled: boolean, scopeList: ScopeRule[], ruleList: MatchReplaceRule[]) => JSON.stringify({ enabled, scopeList, ruleList })
@@ -105,6 +108,18 @@ export function SettingsView(props: {
     }
   }
 
+  async function changeKeepWork(keep: boolean) {
+    setSwitchingWork(true)
+    setWorkNote(null)
+    try {
+      await props.onKeepWork(keep)
+    } catch (error) {
+      setWorkNote(error instanceof Error ? error.message : '切り替えられませんでした')
+    } finally {
+      setSwitchingWork(false)
+    }
+  }
+
   async function restoreDefaults() {
     setHost(DEFAULT_SETTINGS.host)
     setPort(String(DEFAULT_SETTINGS.port))
@@ -175,6 +190,20 @@ export function SettingsView(props: {
       <p className="note">
         オフのときは新しい通信を見ません。オンにすると、すでに履歴にある通信も見ます。結果は Passive scan に出ます。新しいリクエストは出しません。
       </p>
+      <h2>作業の引き継ぎ</h2>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={props.state.work.mode !== 'off'}
+          disabled={switchingWork || props.state.work.mode === 'busy'}
+          onChange={(event) => void changeKeepWork(event.target.checked)}
+        />
+        履歴、Repeater、Intruder を次回の起動に引き継ぐ
+      </label>
+      <p className="note">
+        オンの間は、履歴、WebSocket のメッセージ、Repeater のタブと送信、Intruder の設定と結果を、この Mac のアプリのデータフォルダに残します。Cookie やトークンも暗号化せずに残ります。オフにすると残したファイルを消し、今の作業は終了するまで使えます。
+      </p>
+      {workNote ? <p className="note">{workNote}</p> : null}
       <h2>履歴</h2>
       <label className="check">
         <input type="checkbox" checked={props.state.historySplit} onChange={(event) => props.onHistorySplit(event.target.checked)} />

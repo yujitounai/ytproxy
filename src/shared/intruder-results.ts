@@ -9,6 +9,9 @@ export type AttackResult = {
   pending: boolean
 }
 
+// 送らずに終わった行の error は 'stopped'。
+export type AttackRow = AttackResult & { error: string | null; requestText: string }
+
 // 空文字の条件は使わない。
 export type GrepConfig = { match: string; extract: string }
 

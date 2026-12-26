@@ -1,5 +1,7 @@
-import { chmodSync, rmSync } from 'node:fs'
+import { chmodSync, rmSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
+import { createIntruderStore, type IntruderStore } from './intruder-store.js'
+import { createRepeaterStore, type RepeaterStore } from './repeater-store.js'
 import { contentTypeOf, historyLabel, historyNote, historySummary, type ExchangeDetail, type HistoryHit, type HistoryLabel, type HistorySummary, type WebSocketFrame, type WebSocketKind, type WebSocketLog } from '../shared/types.js'
 
 const columns = 'id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only, content_type, label, note'
@@ -20,11 +22,25 @@ export type SessionLog = {
   search(text: string): HistoryHit[]
   get(id: number): ExchangeDetail | null
   entries(): Generator<ExchangeDetail>
+  repeater: RepeaterStore
+  intruder: IntruderStore
+  settleUnfinished(): void
+  copyTo(target: string): void
+  reclaim(): void
   close(): void
 }
 
 export function openSessionLog(filePath: string): SessionLog {
   const db = new DatabaseSync(filePath)
+  try {
+    return prepareSession(db, filePath)
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+function prepareSession(db: DatabaseSync, filePath: string): SessionLog {
   chmodSync(filePath, 0o600)
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -110,10 +126,26 @@ export function openSessionLog(filePath: string): SessionLog {
   const clearMessages = db.prepare('DELETE FROM websocket_messages')
   const countStmt = db.prepare('SELECT COUNT(*) AS n FROM exchanges')
   const maxStmt = db.prepare('SELECT MAX(id) AS max FROM exchanges')
+  const settleStmt = db.prepare('UPDATE exchanges SET error = ? WHERE status IS NULL AND error IS NULL')
+  const repeater = createRepeaterStore(db)
+  const intruder = createIntruderStore(db)
   let closed = false
+
+  // 消した通信の中身を、ファイルの空き領域や WAL に残さない。読み取り中で待つと画面が止まるので、待たずに諦める。
+  function compact(): void {
+    try {
+      db.exec('PRAGMA busy_timeout = 0; VACUUM; PRAGMA wal_checkpoint(TRUNCATE)')
+    } catch {
+      // 空き領域は、次の書き込みで使われる。
+    } finally {
+      db.exec('PRAGMA busy_timeout = 5000')
+    }
+  }
 
   return {
     filePath,
+    repeater,
+    intruder,
     upsert(detail) {
       upsert.run(
         detail.id,
@@ -159,6 +191,7 @@ export function openSessionLog(filePath: string): SessionLog {
     clear() {
       clearStmt.run()
       clearMessages.run()
+      compact()
     },
     replace(items) {
       db.exec('BEGIN')
@@ -171,6 +204,7 @@ export function openSessionLog(filePath: string): SessionLog {
         db.exec('ROLLBACK')
         throw error
       }
+      compact()
     },
     count() {
       return numberOrNull(asRow(countStmt.get()).n) ?? 0
@@ -201,13 +235,24 @@ export function openSessionLog(filePath: string): SessionLog {
         reader.close()
       }
     },
+    settleUnfinished() {
+      settleStmt.run('応答を記録する前に終了しました')
+    },
+    reclaim() {
+      if (numberOrNull(asRow(db.prepare('PRAGMA freelist_count').get()).freelist_count)) compact()
+    },
+    copyTo(target) {
+      // 先に空のファイルを作り、書いている間もほかのユーザーから読めないようにする。
+      writeFileSync(target, '', { flag: 'wx', mode: 0o600 })
+      db.prepare('VACUUM INTO ?').run(target)
+    },
     close() {
       if (closed) return
       closed = true
       try {
-        db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        db.exec('PRAGMA busy_timeout = 0; PRAGMA wal_checkpoint(TRUNCATE)')
       } catch {
-        // 閉じる前のチェックポイントに失敗しても、呼び出し側がファイルを消す。
+        // 失敗しても、消すファイルなら困らない。残すファイルなら、次に開いたときに WAL から戻る。
       }
       db.close()
     },
@@ -215,8 +260,11 @@ export function openSessionLog(filePath: string): SessionLog {
 }
 
 export function discardSession(session: SessionLog): void {
-  const filePath = session.filePath
   session.close()
+  removeSessionFile(session.filePath)
+}
+
+export function removeSessionFile(filePath: string): void {
   rmSync(filePath, { force: true })
   rmSync(`${filePath}-wal`, { force: true })
   rmSync(`${filePath}-shm`, { force: true })
