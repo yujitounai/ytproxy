@@ -54,10 +54,13 @@ describe('workspace', () => {
     first.session().upsert(item(2, { status: null, responseText: '' }))
     const tabs = run(createRepeaterState(), { type: 'send', tabId: 1, sendId: 1, url: 'https://a.test/', requestText: 'a' })
     first.session().repeater.save(repeaterPatch(null, tabs)!)
+    const token = { url: 'https://a.test/', requestText: 'GET / HTTP/1.1\n', kind: 'name' as const, pattern: 'csrf', cookies: false, candidates: ['csrf'] }
+    first.session().token.save(token)
     first.finish()
 
     const second = launch()
     expect(second.state()).toEqual({ mode: 'on', reason: null })
+    expect(second.session().token.load()).toEqual(token)
     expect(second.session().maxId()).toBe(2)
     expect(second.session().get(1)).toMatchObject({ label: 'red', note: 'メモ' })
     expect(second.session().webSocketMessages(1).map((entry) => entry.text)).toEqual(['hello'])

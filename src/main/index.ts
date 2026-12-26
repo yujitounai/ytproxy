@@ -17,8 +17,10 @@ import type { RepeaterPatch } from '../shared/repeater-saved.js'
 import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type ProxySettings } from '../shared/settings.js'
 import type { SendGroupResponse } from '../shared/group-send.js'
 import { prepareGroup, type SendGroupMode } from '../shared/group-send.js'
+import { readTokenSource, TOKEN_MARK, type TokenSource, type TokenTest } from '../shared/token.js'
+import { createTokenSender } from './token-send.js'
 import { belongsToHistory } from '../proxy/history-generation.js'
-import { historyLabel, historyNote, historySummary, repeatSource, type AppState, type BrowserCommand, type HistoryLabel, type HistorySummary, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type RepeatSource, type UiEvent, type WebSocketLog } from '../shared/types.js'
+import { historyLabel, historyNote, historySummary, needsScope, repeatSource, type AppState, type BrowserCommand, type HistoryLabel, type HistorySummary, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type RepeatSource, type UiEvent, type WebSocketLog } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -761,25 +763,35 @@ ipcMain.handle(
     child?.postMessage({ type: 'decide', id: input.id, direction: input.direction, action: input.action, text: input.text })
   },
 )
-ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; source?: RepeatSource }) => {
-  const failure = (message: string): RepeatResult => ({ ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: 0 })
-  if (!input || typeof input.url !== 'string' || typeof input.requestText !== 'string') {
-    return failure('リクエストの形式が正しくありません')
-  }
-  const source = repeatSource(input.source)
-  if (source !== 'repeater' && !scopeGuard.inScope(input.url, saved.scope)) return failure('Scope の外なので送りません')
-  if (!child || port === null || rebindWaiter) return failure('プロキシが待受中ではありません')
+function deliver(input: { url: string; requestText: string; source: RepeatSource }): Promise<RepeatResult> {
+  if (needsScope(input.source) && !scopeGuard.inScope(input.url, saved.scope)) return Promise.resolve(repeatFailure('Scope の外なので送りません'))
+  if (!child || port === null || rebindWaiter) return Promise.resolve(repeatFailure('プロキシが待受中ではありません'))
   const token = repeatToken++
   return new Promise<RepeatResult>((resolve) => {
     repeaters.set(token, resolve)
-    child?.postMessage({
-      type: 'repeat',
-      token,
-      url: input.url,
-      requestText: input.requestText,
-      source,
-    })
+    child?.postMessage({ type: 'repeat', token, url: input.url, requestText: input.requestText, source: input.source })
   })
+}
+
+function repeatFailure(message: string): RepeatResult {
+  return { ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: 0 }
+}
+
+const tokenSender = createTokenSender({ send: deliver, inScope: (url) => scopeGuard.inScope(url, saved.scope) })
+
+ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; source?: RepeatSource; token?: TokenSource }) => {
+  if (!input || typeof input.url !== 'string' || typeof input.requestText !== 'string') return repeatFailure('リクエストの形式が正しくありません')
+  const message = { url: input.url, requestText: input.requestText, source: repeatSource(input.source) }
+  return input.requestText.includes(TOKEN_MARK) ? tokenSender.send(message, readTokenSource(input.token)) : deliver(message)
+})
+ipcMain.handle('token:test', (_event, input: { url: string; requestText: string; source: RepeatSource; token: TokenSource }): Promise<TokenTest> => {
+  if (!input || typeof input.url !== 'string' || typeof input.requestText !== 'string') throw new Error('リクエストの形式が正しくありません')
+  return tokenSender.test({ url: input.url, requestText: input.requestText, source: repeatSource(input.source) }, readTokenSource(input.token))
+})
+ipcMain.handle('token:load', () => session?.token.load() ?? null)
+ipcMain.handle('token:save', (_event, input: unknown) => {
+  const source = readTokenSource(input)
+  if (source) saveWork('CSRF token', () => session?.token.save(source))
 })
 ipcMain.handle('group:send', (_event, input: { mode?: SendGroupMode; items?: { url?: string; requestText?: string }[] }) => {
   const mode = input?.mode

@@ -3,6 +3,7 @@ import { canMove, currentMessage, isPending, position, shownSend, tabLabel, type
 import { copyCurl } from './clipboard'
 import type { CompareMessage } from './ComparerView'
 import { MessagePane } from './MessagePane'
+import { TokenButton, TokenPanel, type TokenControl } from './TokenPanel'
 
 export function RepeaterView(props: {
   tabs: RepeaterTab[]
@@ -16,6 +17,7 @@ export function RepeaterView(props: {
   onSendToIntruder: () => void
   onSendToComparer: (message: CompareMessage) => string
   insecure: boolean
+  token: TokenControl
 }) {
   const { tab } = props
   const { url, requestText } = currentMessage(tab)
@@ -24,6 +26,7 @@ export function RepeaterView(props: {
   const result = shown?.result ?? null
   const [copyNote, setCopyNote] = useState<string | null>(null)
   const activeRef = useRef<HTMLDivElement>(null)
+  const requestRef = useRef<HTMLTextAreaElement>(null)
 
   // 履歴から開いたタブは右端に増える。隠れていれば見える所まで送る。
   useLayoutEffect(() => {
@@ -84,7 +87,7 @@ export function RepeaterView(props: {
               onClick={() => {
                 if (!shown?.result) return
                 const at = tab.sends.indexOf(shown) + 1
-                setCopyNote(props.onSendToComparer({ label: `Repeater ${tabLabel(tab)} 送信 ${at} ${shown.result.status ?? ''}`, requestText: shown.requestText, responseText: shown.result.responseText }))
+                setCopyNote(props.onSendToComparer({ label: `Repeater ${tabLabel(tab)} 送信 ${at} ${shown.result.status ?? ''}`, requestText: shown.result.sentText ?? shown.requestText, responseText: shown.result.responseText }))
               }}
             >
               Send to Comparer
@@ -92,13 +95,17 @@ export function RepeaterView(props: {
             <button type="button" disabled={!url.trim() || !requestText.trim()} onClick={() => void copyCurl({ url, requestText, insecure: props.insecure }).then(setCopyNote)}>
               Copy as curl
             </button>
+            <TokenButton control={props.token} requestText={requestText} />
           </div>
           {copyNote ? <p className="note">{copyNote}</p> : null}
+          {props.token.open ? (
+            <TokenPanel tool="repeater" control={props.token} message={{ url, requestText }} areaRef={requestRef} onEditRequest={(value) => props.onEdit({ requestText: value })} />
+          ) : null}
           <label className="url-field">
             URL
             <input value={url} spellCheck={false} onChange={(event) => props.onEdit({ url: event.target.value })} />
           </label>
-          <MessagePane text={requestText} readOnly={false} editable searchable onChange={(value) => props.onEdit({ requestText: value })} />
+          <MessagePane text={requestText} readOnly={false} editable searchable textareaRef={requestRef} onChange={(value) => props.onEdit({ requestText: value })} />
         </section>
         <section className="editor">
           <div className="panel-head">
@@ -110,6 +117,7 @@ export function RepeaterView(props: {
             ) : null}
           </div>
           {result?.error ? <p className="note">{result.error}</p> : null}
+          {result?.token ? <p className="note token-sent" title={result.token}>入れたトークン: {result.token}</p> : null}
           {result ? (
             <MessagePane text={result.responseText} readOnly={false} searchable />
           ) : (

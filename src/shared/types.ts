@@ -18,19 +18,24 @@ export const HISTORY_LABEL_NAMES: Record<HistoryLabel, string> = {
 
 export const NOTE_LIMIT = 2000
 
-const HISTORY_SOURCES = ['proxy', 'repeater', 'intruder', 'race', 'access'] as const
+const HISTORY_SOURCES = ['proxy', 'repeater', 'intruder', 'race', 'access', 'token'] as const
 
 export type HistorySource = (typeof HISTORY_SOURCES)[number]
 
-// repeat で送れるもの。intruder と access は Scope の外へ送らない。
-export type RepeatSource = 'repeater' | 'intruder' | 'access'
+// repeat で送れるもの。token は、CSRF トークンの取得。
+export type RepeatSource = 'repeater' | 'intruder' | 'access' | 'token'
+
+// Scope の外へ送らないもの。token は、何のために取るかで決まるので、main が送る前に調べる。
+export function needsScope(source: RepeatSource): boolean {
+  return source === 'intruder' || source === 'access'
+}
 
 export function historySource(value: unknown): HistorySource {
   return HISTORY_SOURCES.find((source) => source === value) ?? 'proxy'
 }
 
 export function repeatSource(value: unknown): RepeatSource {
-  return value === 'intruder' || value === 'access' ? value : 'repeater'
+  return value === 'intruder' || value === 'access' || value === 'token' ? value : 'repeater'
 }
 
 export function historyLabel(value: unknown): HistoryLabel | '' {
@@ -157,6 +162,11 @@ export type RepeatResult = {
   responseText: string
   error: string | null
   durationMs: number
+  // CSRF トークンを入れて送ったときの、実際に送った内容と、そのトークン。
+  sentText?: string
+  token?: string
+  // トークンを取れず、送らなかった。
+  tokenFailed?: boolean
 }
 
 // off: 終了すると消える。on: 次の起動へ引き継ぐ。busy: ほかの ytProxy が使用中。broken: 残したファイルを開けない、または消せない。

@@ -28,15 +28,19 @@ import {
   type ResultSort,
   type SortKey,
 } from '@shared/intruder-results'
+import { TOKEN_MARK, tokenProblem } from '@shared/token'
 import { DEFAULT_INTRUDER_FORM, type IntruderForm } from '@shared/intruder-saved'
 import type { CompareMessage } from './ComparerView'
 import { ContextMenu } from './ContextMenu'
 import { createExtractor, type Extractor } from './grep-extract'
 import GrepWorker from './grep-worker?worker&inline'
 import { MessagePane } from './MessagePane'
+import { TokenButton, TokenPanel, type TokenControl } from './TokenPanel'
 import { useIntruderStore, type RestoredIntruder } from './useIntruderStore'
 
 const ROW_HEIGHT = 28
+// トークンを続けて取れなければ、ログインが切れたと見て攻撃を止める。
+const TOKEN_FAILURE_LIMIT = 3
 
 const NO_GREP: Grep = { config: EMPTY_GREP, read: () => ({ matches: null, extracted: undefined }), put: () => {} }
 
@@ -49,6 +53,7 @@ export function IntruderView(props: {
   restored: RestoredIntruder | null
   // 読み込めなかったときは、残っている内容を上書きしない。
   saving: boolean
+  token: TokenControl
   onSendToComparer: (message: CompareMessage) => string
 }) {
   const [initial] = useState(() => props.restored?.saved.form ?? DEFAULT_INTRUDER_FORM)
@@ -203,17 +208,31 @@ export function IntruderView(props: {
       setNotice('マークできる値が見つかりません。クエリ、Cookie、フォーム・JSON・multipart・XML の本文が対象です。パスとヘッダは横のチェックで選べます。')
       return
     }
-    props.onChangeRequest(result.text)
-    setNotice(`${result.count} 箇所をマークしました`)
+    // 送るたびに入れ替わる所は、ペイロードの位置にしない。
+    const tokenized = `§${TOKEN_MARK}§`
+    const skipped = result.text.split(tokenized).length - 1
+    props.onChangeRequest(result.text.replaceAll(tokenized, TOKEN_MARK))
+    setNotice(`${result.count - skipped} 箇所をマークしました`)
   }
 
   async function startAttack() {
     const run = runRef.current + 1
     runRef.current = run
     // 確認できないときは送らない。
-    const [allowed] = (await window.webproxy?.checkScope([props.url]).catch(() => null)) ?? [false]
+    const token = props.token.source
+    const tokenized = props.requestText.includes(TOKEN_MARK)
+    const problem = tokenized ? tokenProblem(token) : null
+    if (problem) {
+      setNotice(problem)
+      return
+    }
+    const allowed = await window.webproxy?.checkScope(tokenized ? [props.url, token.url] : [props.url]).catch(() => null)
     if (runRef.current !== run) return
-    if (!allowed) {
+    if (tokenized && allowed?.[0] && !allowed[1]) {
+      setNotice('トークンの取得元が Scope の外なので送りません。Settings の対象範囲を確認してください。')
+      return
+    }
+    if (!allowed?.[0]) {
       setNotice('Scope の外なので送りません。Settings の対象範囲を確認してください。')
       return
     }
@@ -247,7 +266,8 @@ export function IntruderView(props: {
     setRunning(true)
     let cursor = 0
     const delayMs = clampDelay(delay)
-    const workers = mode === 'single' ? 1 : Math.min(plan.requests.length, clampThreads(threads))
+    let tokenFailures = 0
+    const workers = mode === 'single' || tokenized ? 1 : Math.min(plan.requests.length, clampThreads(threads))
     await Promise.all(
       Array.from({ length: workers }, async () => {
         let first = true
@@ -260,14 +280,20 @@ export function IntruderView(props: {
           if (index >= plan.requests.length) return
           const item = plan.requests[index]
           if (!item) return
-          const result = await window.webproxy?.repeat({ url: props.url, requestText: item.requestText, source: 'intruder' })
+          const result = await window.webproxy?.repeat({ url: props.url, requestText: item.requestText, source: 'intruder', token })
           if (runRef.current !== run) return
+          tokenFailures = result?.tokenFailed ? tokenFailures + 1 : 0
+          if (tokenFailures >= TOKEN_FAILURE_LIMIT) {
+            stopRef.current = true
+            setNotice(`トークンを ${TOKEN_FAILURE_LIMIT} 回続けて取れないので止めました。ログインが切れていないか、CSRF token の「取得を試す」で確かめてください。`)
+          }
           setRows((current) =>
             current.map((row) =>
               row.index === index
                 ? {
                     ...row,
                     pending: false,
+                    requestText: result?.sentText ?? row.requestText,
                     status: result?.status ?? null,
                     length: result ? bodyLength(result.responseText) : null,
                     durationMs: result?.durationMs ?? null,
@@ -408,7 +434,12 @@ export function IntruderView(props: {
             <button type="button" onClick={() => props.onChangeRequest(props.requestText.replaceAll('§', ''))} disabled={running}>
               Clear §
             </button>
+            <TokenButton control={props.token} requestText={props.requestText} />
           </div>
+          {props.requestText.includes(TOKEN_MARK) && mode === 'parallel' ? <p className="note">トークンを取り直しながら送るので、Parallel でも 1 件ずつ送ります。</p> : null}
+          {props.token.open ? (
+            <TokenPanel tool="intruder" control={props.token} message={{ url: props.url, requestText: props.requestText }} areaRef={requestRef} disabled={running} onEditRequest={props.onChangeRequest} />
+          ) : null}
           <MessagePane
             text={props.requestText}
             readOnly={false}

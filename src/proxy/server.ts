@@ -4,7 +4,7 @@ import tls from 'node:tls'
 import { applyMatchReplace, type MatchReplaceRule } from '../shared/match-replace.js'
 import { requestUrl } from '../shared/request-url.js'
 import type { ScopeSettings } from '../shared/scope.js'
-import { repeatSource, type ExchangeDetail, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type RepeatSource } from '../shared/types.js'
+import { needsScope, repeatSource, type ExchangeDetail, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type RepeatSource } from '../shared/types.js'
 import { hostSecureContext, type CertificateAuthority, createCertificateAuthority } from './certs.js'
 import { createHistoryGeneration } from './history-generation.js'
 import { serveHttp2 } from './h2.js'
@@ -300,7 +300,7 @@ export async function startProxy(options: {
       return pending.map(([key]) => key)
     },
     repeat(input) {
-      if (repeatSource(input.source) !== 'repeater' && !regex.inScope(input.url, scope)) {
+      if (needsScope(repeatSource(input.source)) && !regex.inScope(input.url, scope)) {
         return Promise.resolve({
           ok: false,
           protocol: '',

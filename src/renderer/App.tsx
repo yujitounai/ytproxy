@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
+import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { mergeSummaries } from '../features/sitemap/group'
 import { activeTab, createRepeaterState, currentMessage, DEFAULT_REPEATER_REQUEST, repeaterReducer } from '@shared/repeater-tabs'
 import { EMPTY_SCOPE } from '@shared/scope'
+import { hiddenBody, splitEditorMessage } from '@shared/editor-message'
+import { findTokenNames, TOKEN_MARK } from '@shared/token'
 import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings } from '@shared/types'
 import { AccessView, type AccessIncoming } from './AccessView'
 import { BrowserAuth } from './BrowserAuth'
@@ -15,6 +17,8 @@ import { RaceView, type RaceIncoming } from './RaceView'
 import { RepeaterView } from './RepeaterView'
 import { SettingsView } from './SettingsView'
 import { loadIntruder, type RestoredIntruder } from './useIntruderStore'
+import { createTokenStore } from './token-store'
+import type { TokenControl } from './TokenPanel'
 import { useRepeaterStore } from './useRepeaterStore'
 
 type PaneId = 'proxy' | 'repeater' | 'intruder' | 'race' | 'access' | 'comparer' | 'decoder' | 'settings' | FeaturePaneId
@@ -56,7 +60,7 @@ function Workbench() {
   const [intruderUrl, setIntruderUrl] = useState('https://example.com/')
   const [intruderRequest, setIntruderRequest] = useState(DEFAULT_REPEATER_REQUEST)
   const [intruderEpoch, setIntruderEpoch] = useState(0)
-  // 引き継いだ結果を読み終わるまでは、Intruder の画面を作らない。
+  // 引き継いだ結果とトークンの設定を読み終わるまでは、Intruder の画面を作らない。
   const [intruderWork, setIntruderWork] = useState<{ restored: RestoredIntruder | null; saving: boolean } | null>(null)
   const intruderSent = useRef(false)
   // 描き直す前に続けて届いても消えないように、受け取られるまで並べておく。
@@ -65,6 +69,19 @@ function Workbench() {
   const sendNonce = useRef(0)
   const takeRace = useCallback((nonce: number) => setRaceQueue((current) => current.filter((item) => item.nonce !== nonce)), [])
   const takeAccess = useCallback((nonce: number) => setAccessQueue((current) => current.filter((item) => item.nonce !== nonce)), [])
+  const [tokenStore] = useState(() =>
+    createTokenStore({
+      load: async () => (await window.webproxy?.loadToken()) ?? null,
+      save: (source) => {
+        window.webproxy?.saveToken(source).catch(() => {
+          // 理由は main が画面の上に出す。
+        })
+      },
+    }),
+  )
+  const { source: tokenSource, ready: tokenReady } = useSyncExternalStore(tokenStore.subscribe, tokenStore.snapshot)
+  const [tokenOpen, setTokenOpen] = useState(false)
+  const token: TokenControl = { source: tokenSource, ready: tokenReady, open: tokenOpen, onOpen: setTokenOpen, onChange: tokenStore.change }
   const [comparer, setComparer] = useState(EMPTY_COMPARER)
   const comparerRef = useRef(comparer)
   const [decoderInput, setDecoderInput] = useState<{ nonce: number; text: string } | null>(null)
@@ -171,7 +188,9 @@ function Workbench() {
     const started = Date.now()
     dispatchRepeater({ type: 'send', tabId: repeaterTab.id, sendId, ...message })
     let failure = '送信できませんでした'
-    const result = await window.webproxy?.repeat(message).catch((cause: unknown) => {
+    // トークンを使うときだけ、引き継いだ設定を読み終わるまで待つ。
+    const source = message.requestText.includes(TOKEN_MARK) ? await tokenStore.read() : undefined
+    const result = await window.webproxy?.repeat({ ...message, token: source }).catch((cause: unknown) => {
       if (cause instanceof Error) failure = cause.message
       return undefined
     })
@@ -221,6 +240,18 @@ function Workbench() {
     const nonce = ++sendNonce.current
     setAccessQueue((current) => [...current, { nonce, use, detail }])
     setPane('access')
+  }
+
+  // 返した文は、履歴の画面に出す。
+  function takeTokenSource(detail: ExchangeDetail): string {
+    if (!/^https?:/i.test(detail.url)) return 'http と https のリクエストだけ使えます'
+    if (hiddenBody(splitEditorMessage(detail.requestText).bodyText)) return '本文を文字にできないリクエストなので使えません'
+    const candidates = findTokenNames(detail.responseText)
+    tokenStore.change({ url: detail.url, requestText: detail.requestText, kind: 'name', pattern: candidates[0] ?? '', candidates })
+    setTokenOpen(true)
+    return candidates[0]
+      ? `CSRF トークンの取得元にしました。名前は ${candidates[0]} です。Repeater か Intruder の CSRF token で確かめられます`
+      : 'CSRF トークンの取得元にしました。トークンらしい名前は見つかりません。Repeater か Intruder の CSRF token で指定してください'
   }
 
   // 描き直す前に続けて変えても、直前の変更の上に重ねる。
@@ -329,6 +360,7 @@ function Workbench() {
           onSendToIntruder={sendToIntruder}
           onSendToRace={sendToRace}
           onSendToAccess={sendToAccess}
+          onTakeTokenSource={takeTokenSource}
           onSendToComparer={sendToComparer}
           onClearHistory={clearHistory}
           loadDetail={loadDetail}
@@ -354,6 +386,7 @@ function Workbench() {
           onSendToIntruder={() => sendToIntruder(currentMessage(repeaterTab))}
           onSendToComparer={sendToComparer}
           insecure={!state.verifyUpstream}
+          token={token}
         />
       ) : null}
       {loaded ? (
@@ -395,7 +428,7 @@ function Workbench() {
         <DecoderView incoming={decoderInput} />
       </div>
       <div className={pane === 'intruder' ? 'pane-slot' : 'pane-slot hidden'}>
-        {intruderWork ? (
+        {intruderWork && tokenReady ? (
           <IntruderView
             key={intruderEpoch}
             url={intruderUrl}
@@ -404,6 +437,7 @@ function Workbench() {
             onChangeRequest={setIntruderRequest}
             restored={intruderWork.restored}
             saving={intruderWork.saving}
+            token={token}
             onSendToComparer={sendToComparer}
           />
         ) : (

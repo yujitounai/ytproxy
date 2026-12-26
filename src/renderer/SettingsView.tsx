@@ -201,7 +201,7 @@ export function SettingsView(props: {
         履歴、Repeater、Intruder を次回の起動に引き継ぐ
       </label>
       <p className="note">
-        オンの間は、履歴、WebSocket のメッセージ、Repeater のタブと送信、Intruder の設定と結果を、この Mac のアプリのデータフォルダに残します。Cookie やトークンも暗号化せずに残ります。オフにすると残したファイルを消し、今の作業は終了するまで使えます。
+        オンの間は、履歴、WebSocket のメッセージ、Repeater のタブと送信、Intruder の設定と結果、CSRF トークンの設定を、この Mac のアプリのデータフォルダに残します。Cookie やトークンも暗号化せずに残ります。オフにすると残したファイルを消し、今の作業は終了するまで使えます。
       </p>
       {workNote ? <p className="note">{workNote}</p> : null}
       <h2>履歴</h2>

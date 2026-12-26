@@ -47,14 +47,18 @@ export function isSafeMethod(requestText: string): boolean {
   return /^(?:GET|HEAD|OPTIONS) /.test(requestText)
 }
 
-// remove のヘッダを外し、その位置に add を入れる。ほかの行には触らない。
+// remove のヘッダを差し替える。中身を比べたり読んだりできるように、304 になる条件も外す。
 export function requestAs(requestText: string, remove: Set<string>, add: HeaderField[]): string {
+  return replaceHeaders(requestText, remove, add, isSafeMethod(requestText) ? CONDITIONAL_HEADERS : [])
+}
+
+// remove のヘッダを外し、その位置に add を入れる。also も外す。ほかの行には触らない。
+export function replaceHeaders(requestText: string, remove: Set<string>, add: HeaderField[], also: string[] = []): string {
   const text = requestText.replace(/\r\n?/g, '\n')
   const splitAt = text.indexOf('\n\n')
   const head = splitAt === -1 ? text : text.slice(0, splitAt)
   const rest = splitAt === -1 ? '' : text.slice(splitAt)
-  const drop = new Set(remove)
-  if (isSafeMethod(text)) for (const name of CONDITIONAL_HEADERS) drop.add(name)
+  const drop = new Set([...remove, ...also])
   const [startLine = '', ...lines] = head.split('\n')
   const kept = [startLine]
   let insertAt: number | null = null

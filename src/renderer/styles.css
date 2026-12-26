@@ -339,3 +339,18 @@ body:has(.browser-chrome) { overflow: hidden; background: transparent; }
 .access-cell { padding: 2px 8px; background: transparent; border-color: transparent; }
 .access-cell.suspect { background: #6b3a12; }
 .access-cell.current { border-color: #c9842a; }
+.token-panel { display: flex; flex-direction: column; gap: 6px; flex: none; margin: 0 12px 8px; padding: 8px; border: 1px solid #343434; border-radius: 8px; font-size: 12px; }
+/* 開いている間は、リクエスト欄を縮めずに列ごとスクロールする。 */
+.editor:has(> .token-panel) { overflow: auto; }
+.editor:has(> .token-panel) > .message { flex: 1 0 230px; }
+.editor:has(> .token-panel) > .payloads { flex: none; }
+.token-panel label { display: flex; align-items: center; gap: 8px; color: #aaa; white-space: nowrap; }
+.token-panel input:not([type='checkbox']), .token-panel select { min-width: 0; background: #101010; border: 1px solid #343434; border-radius: 6px; padding: 4px 8px; color: inherit; }
+.token-panel label input:not([type='checkbox']), .token-row input { flex: 1; }
+.token-panel textarea { flex: none; height: 64px; }
+.token-panel .note { margin: 0; word-break: break-all; }
+.token-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.token-row input { flex-basis: 120px; }
+.token-sent { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.repeater .panel-head, .intruder .panel-head { flex-wrap: wrap; }
+.panel-head button { white-space: nowrap; }

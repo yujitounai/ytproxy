@@ -27,6 +27,7 @@ export function ProxyView(props: {
   onSendToIntruder: (detail: ExchangeDetail) => void
   onSendToRace: (detail: ExchangeDetail) => void
   onSendToAccess: (detail: ExchangeDetail, use: 'request' | 'user') => void
+  onTakeTokenSource: (detail: ExchangeDetail) => string
   onSendToComparer: (message: CompareMessage) => string
   onClearHistory: () => Promise<void>
   scope: ScopeSettings
@@ -195,6 +196,11 @@ export function ProxyView(props: {
     else if (target === 'intruder') props.onSendToIntruder(detail)
     else if (target === 'race') props.onSendToRace(detail)
     else props.onSendToAccess(detail, target === 'access' ? 'request' : 'user')
+  }
+
+  async function takeRowAsToken(id: number) {
+    const detail = await props.loadDetail(id).catch(() => null)
+    setSaveNote(detail?.requestText.trim() ? props.onTakeTokenSource(detail) : '送信できるリクエストがありません')
   }
 
   async function compareRow(id: number) {
@@ -385,6 +391,7 @@ export function ProxyView(props: {
                         {item.source === 'intruder' ? <span className="tag">Intruder</span> : null}
                         {item.source === 'race' ? <span className="tag">Race</span> : null}
                         {item.source === 'access' ? <span className="tag">Access</span> : null}
+                        {item.source === 'token' ? <span className="tag">Token</span> : null}
                         {item.url}
                       </td>
                       <td>{item.error ? 'ERR' : (item.status ?? '…')}</td>
@@ -428,6 +435,12 @@ export function ProxyView(props: {
               const id = menu.item.id
               setMenu(null)
               void sendRow(id, target)
+            }}
+            onTakeTokenSource={() => {
+              if (!menu.item) return
+              const id = menu.item.id
+              setMenu(null)
+              void takeRowAsToken(id)
             }}
             onSendToComparer={() => {
               if (!menu.item) return
@@ -695,6 +708,7 @@ function HistoryMenu(props: {
   onSendToIntruder: () => void
   onSendToRace: () => void
   onSendToAccess: (target: 'access' | 'access-user') => void
+  onTakeTokenSource: () => void
   onSendToComparer: () => void
   onCopyUrl: () => void
   onCopyPart: (part: 'request' | 'response' | 'both') => void
@@ -721,6 +735,9 @@ function HistoryMenu(props: {
       </button>
       <button type="button" role="menuitem" disabled={!props.menu.item} title="このリクエストの Cookie などを、Access の別ユーザーとして使います" onClick={() => props.onSendToAccess('access-user')}>
         Use as Access user
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item} title="Repeater と Intruder で、送るたびにこのページから CSRF トークンを取り直します" onClick={props.onTakeTokenSource}>
+        Use as token source
       </button>
       <button type="button" role="menuitem" disabled={!props.menu.item} onClick={props.onSendToComparer}>
         Send to Comparer

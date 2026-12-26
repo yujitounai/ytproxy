@@ -4,6 +4,7 @@ import type { AttackRow } from '../shared/intruder-results.js'
 import type { IntruderPatch, SavedIntruder } from '../shared/intruder-saved.js'
 import type { RepeaterPatch, StoredRepeater } from '../shared/repeater-saved.js'
 import type { ProxySettings } from '../shared/settings.js'
+import type { TokenSource, TokenTest } from '../shared/token.js'
 import type { AppState, BrowserAuthPrompt, BrowserCommand, BrowserTab, ExchangeDetail, HistoryHit, HistoryLabel, HistorySummary, InterceptItem, InterceptSettings, PassiveFinding, RepeatResult, RepeatSource, UiEvent, WebSocketLog } from '../shared/types.js'
 
 const api = {
@@ -41,8 +42,11 @@ const api = {
     ipcRenderer.invoke('intercept:decide', input),
   release: (overrides: Array<{ id: number; direction: 'request' | 'response'; text?: string }>): Promise<AppState> =>
     ipcRenderer.invoke('intercept:release', overrides),
-  repeat: (input: { url: string; requestText: string; source?: RepeatSource }): Promise<RepeatResult> =>
+  repeat: (input: { url: string; requestText: string; source?: RepeatSource; token?: TokenSource }): Promise<RepeatResult> =>
     ipcRenderer.invoke('repeat', input),
+  testToken: (input: { url: string; requestText: string; source: RepeatSource; token: TokenSource }): Promise<TokenTest> => ipcRenderer.invoke('token:test', input),
+  loadToken: (): Promise<TokenSource | null> => ipcRenderer.invoke('token:load'),
+  saveToken: (source: TokenSource): Promise<void> => ipcRenderer.invoke('token:save', source),
   sendGroup: (input: { mode: SendGroupMode; items: { url: string; requestText: string }[] }): Promise<SendGroupResponse> =>
     ipcRenderer.invoke('group:send', input),
   openBrowser: (): Promise<void> => ipcRenderer.invoke('browser:open'),

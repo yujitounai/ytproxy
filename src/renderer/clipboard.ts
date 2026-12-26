@@ -1,5 +1,5 @@
 import { curlCommand } from '@shared/curl'
-
+import { TOKEN_MARK } from '@shared/token'
 
 export async function copyText(value: string): Promise<void> {
   try {
@@ -29,6 +29,7 @@ export async function copyCurl(input: { url: string; requestText: string; insecu
   } catch {
     return 'curl コマンドをコピーできませんでした'
   }
+  if (input.requestText.includes(TOKEN_MARK)) return `curl コマンドをコピーしました。${TOKEN_MARK} は、使う前にトークンへ書き換えてください`
   return made.bodyMissing
     ? 'curl コマンドをコピーしました。本文は文字にできないので入っていません。body.bin に用意してください'
     : 'curl コマンドをコピーしました'

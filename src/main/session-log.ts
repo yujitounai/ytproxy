@@ -2,6 +2,7 @@ import { chmodSync, rmSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { createIntruderStore, type IntruderStore } from './intruder-store.js'
 import { createRepeaterStore, type RepeaterStore } from './repeater-store.js'
+import { readTokenSource, type TokenSource } from '../shared/token.js'
 import { contentTypeOf, historyLabel, historyNote, historySource, historySummary, type ExchangeDetail, type HistoryHit, type HistoryLabel, type HistorySummary, type WebSocketFrame, type WebSocketKind, type WebSocketLog } from '../shared/types.js'
 
 const columns = 'id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only, content_type, label, note'
@@ -24,6 +25,7 @@ export type SessionLog = {
   entries(): Generator<ExchangeDetail>
   repeater: RepeaterStore
   intruder: IntruderStore
+  token: { save(source: TokenSource): void; load(): TokenSource | null }
   settleUnfinished(): void
   copyTo(target: string): void
   reclaim(): void
@@ -129,6 +131,9 @@ function prepareSession(db: DatabaseSync, filePath: string): SessionLog {
   const settleStmt = db.prepare('UPDATE exchanges SET error = ? WHERE status IS NULL AND error IS NULL')
   const repeater = createRepeaterStore(db)
   const intruder = createIntruderStore(db)
+  db.exec('CREATE TABLE IF NOT EXISTS token_state (id INTEGER PRIMARY KEY CHECK (id = 1), value TEXT NOT NULL)')
+  const putToken = db.prepare('INSERT INTO token_state (id, value) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value')
+  const getToken = db.prepare('SELECT value FROM token_state WHERE id = 1')
   let closed = false
 
   // 消した通信の中身を、ファイルの空き領域や WAL に残さない。読み取り中で待つと画面が止まるので、待たずに諦める。
@@ -234,6 +239,13 @@ function prepareSession(db: DatabaseSync, filePath: string): SessionLog {
       } finally {
         reader.close()
       }
+    },
+    token: {
+      save: (source) => void putToken.run(JSON.stringify(source)),
+      load() {
+        const row = getToken.get()
+        return row ? readTokenSource(JSON.parse(stringOf(asRow(row).value))) : null
+      },
     },
     settleUnfinished() {
       settleStmt.run('応答を記録する前に終了しました')

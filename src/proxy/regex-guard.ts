@@ -12,16 +12,12 @@ export type RegexGuard = RegexRunner & {
   reset(): void
 }
 
-// 正規表現は自分では止まらない。vm の制限時間で打ち切り、そのルールは設定が変わるまで使わない。
-// 使い続けると、通信のたびに制限時間まで中継が止まる。
-export function createRegexGuard(onSlow: (rule: SlowRule) => void, limit = REGEX_TIME_LIMIT): RegexGuard {
+// 制限時間を超えたら、途中で打ち切って done: false を返す。
+export function createTimeLimit(limit = REGEX_TIME_LIMIT) {
   const sandbox: { run: (() => unknown) | null } = { run: null }
   const context = vm.createContext(sandbox)
   const script = new vm.Script('run()')
-  const slow = new Set<string>()
-  const keyOf = (pattern: RegExp, rule: SlowRule) => `${rule.kind}\u0000${pattern.flags}\u0000${pattern.source}`
-
-  function timed<T>(run: () => T): { done: true; value: T } | { done: false } {
+  return <T>(run: () => T): { done: true; value: T } | { done: false } => {
     sandbox.run = run
     try {
       return { done: true, value: script.runInContext(context, { timeout: limit }) as T }
@@ -32,6 +28,14 @@ export function createRegexGuard(onSlow: (rule: SlowRule) => void, limit = REGEX
       sandbox.run = null
     }
   }
+}
+
+// 正規表現は自分では止まらない。vm の制限時間で打ち切り、そのルールは設定が変わるまで使わない。
+// 使い続けると、通信のたびに制限時間まで中継が止まる。
+export function createRegexGuard(onSlow: (rule: SlowRule) => void, limit = REGEX_TIME_LIMIT): RegexGuard {
+  const timed = createTimeLimit(limit)
+  const slow = new Set<string>()
+  const keyOf = (pattern: RegExp, rule: SlowRule) => `${rule.kind}\u0000${pattern.flags}\u0000${pattern.source}`
 
   function guarded<T>(pattern: RegExp, rule: SlowRule, fallback: T, run: () => T): T {
     const key = keyOf(pattern, rule)
