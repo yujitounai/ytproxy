@@ -19,7 +19,10 @@ const MODE_NOTE: Record<SendGroupMode, string> = {
   'single-packet': '最後のバイトを揃えて送ります。HTTP/2 は 1 本の接続、HTTP/1.1 は接続ごとに最後の 1 バイトです。',
 }
 
-export function RaceView(props: { incoming: { nonce: number; url: string; requestText: string } | null }) {
+export type RaceIncoming = { nonce: number; url: string; requestText: string }
+
+// incoming は受け取り待ちの先頭。onTaken で知らせると、次の 1 件が来る。
+export function RaceView(props: { incoming: RaceIncoming | null; onTaken: (nonce: number) => void }) {
   const [items, setItems] = useState<RaceItem[]>([])
   const [selected, setSelected] = useState(0)
   const [mode, setMode] = useState<SendGroupMode>('separate')
@@ -39,6 +42,7 @@ export function RaceView(props: { incoming: { nonce: number; url: string; reques
     const incoming = props.incoming
     if (!incoming || incoming.nonce === seenNonce.current) return
     seenNonce.current = incoming.nonce
+    props.onTaken(incoming.nonce)
     if (itemsRef.current.length >= SEND_GROUP_LIMIT) {
       setNotice(`一度に並べられるのは ${SEND_GROUP_LIMIT} 件までです`)
       return

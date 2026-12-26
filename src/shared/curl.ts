@@ -1,10 +1,8 @@
-import { splitEditorMessage } from './editor-message.js'
+import { hiddenBody, splitEditorMessage } from './editor-message.js'
 import { requestUrl } from './request-url.js'
 
 export type CurlCommand = { ok: true; command: string; bodyMissing: boolean } | { ok: false; error: string }
 
-// 編集欄に出せない本文の代わりに入る説明。http.ts の decodeForDisplay が作る。
-const BODY_NOTE = /^\[(?:binary body, \d+ bytes|body truncated — [^\n]*|unsupported content-encoding: [^\n]*|\S+ body expands beyond [^\n]*|failed to decode \S+ body|body is \d+ bytes and was not loaded into the editor)\]$/
 // 本文に合わせて curl が付け直す。Repeater も送るときに外す。
 const REBUILT_HEADERS = new Set(['content-length', 'transfer-encoding', 'content-encoding'])
 const HTTP2_DROPPED = new Set(['connection', 'keep-alive', 'proxy-connection', 'upgrade'])
@@ -37,7 +35,7 @@ export function curlCommand(input: { url: string; requestText: string; insecure:
   if (version === '1.0') option('--http1.0')
   else if (secure) option(http2 ? '--http2' : '--http1.1')
 
-  const bodyMissing = BODY_NOTE.test(bodyText)
+  const bodyMissing = hiddenBody(bodyText)
   const needsBody = bodyText !== '' || /^(?:POST|PUT|PATCH)$/.test(method)
   if (method === 'HEAD' && !needsBody) option('--head')
   else {

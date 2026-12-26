@@ -1,7 +1,7 @@
 import type { MatchReplaceRule } from '../shared/match-replace.js'
 import type { ScopeSettings } from '../shared/scope.js'
 import type { SendGroupItem, SendGroupMode, SendGroupResponse } from '../shared/group-send.js'
-import type { RepeatResult } from '../shared/types.js'
+import type { RepeatResult, RepeatSource } from '../shared/types.js'
 import type { CertificateAuthority } from './certs.js'
 import { startProxy, type ProxyController } from './server.js'
 
@@ -17,7 +17,7 @@ type Inbound =
   | { type: 'tools'; scope: ScopeSettings; rules: MatchReplaceRule[] }
   | { type: 'decide'; id: number; direction: 'request' | 'response'; action: 'forward' | 'drop'; text?: string }
   | { type: 'release'; token: number; overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }> }
-  | { type: 'repeat'; token: number; url: string; requestText: string; source?: 'repeater' | 'intruder' }
+  | { type: 'repeat'; token: number; url: string; requestText: string; source?: RepeatSource }
   | { type: 'group-send'; token: number; mode: SendGroupMode; items: SendGroupItem[] }
   | { type: 'close' }
   | { type: 'retire-history'; generation: number; next: number }

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { canMove, currentMessage, isPending, position, shownSend, tabLabel, type RepeaterTab } from '@shared/repeater-tabs'
 import { copyCurl } from './clipboard'
+import type { CompareMessage } from './ComparerView'
 import { MessagePane } from './MessagePane'
 
 export function RepeaterView(props: {
@@ -13,6 +14,7 @@ export function RepeaterView(props: {
   onEdit: (patch: { url?: string; requestText?: string }) => void
   onSend: () => void
   onSendToIntruder: () => void
+  onSendToComparer: (message: CompareMessage) => string
   insecure: boolean
 }) {
   const { tab } = props
@@ -74,6 +76,18 @@ export function RepeaterView(props: {
             ) : null}
             <button type="button" disabled={!requestText.trim()} onClick={props.onSendToIntruder}>
               Send to Intruder
+            </button>
+            <button
+              type="button"
+              title="右に出ている応答と、その応答のリクエストを送ります"
+              disabled={!shown?.result}
+              onClick={() => {
+                if (!shown?.result) return
+                const at = tab.sends.indexOf(shown) + 1
+                setCopyNote(props.onSendToComparer({ label: `Repeater ${tabLabel(tab)} 送信 ${at} ${shown.result.status ?? ''}`, requestText: shown.requestText, responseText: shown.result.responseText }))
+              }}
+            >
+              Send to Comparer
             </button>
             <button type="button" disabled={!url.trim() || !requestText.trim()} onClick={() => void copyCurl({ url, requestText, insecure: props.insecure }).then(setCopyNote)}>
               Copy as curl

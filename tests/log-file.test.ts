@@ -107,7 +107,7 @@ describe('proxy log file', () => {
     const older = {
       ...sample(),
       id: 3,
-      source: 'race' as const,
+      source: 'access' as const,
       url: 'https://example.com/older',
       requestText: 'GET /older HTTP/1.1\nHost: example.com\n\n',
       status: 200,

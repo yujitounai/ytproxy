@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent } from 'react'
 import {
   attackPlanFromSets,
   autoMarkPositions,
@@ -29,6 +29,8 @@ import {
   type SortKey,
 } from '@shared/intruder-results'
 import { DEFAULT_INTRUDER_FORM, type IntruderForm } from '@shared/intruder-saved'
+import type { CompareMessage } from './ComparerView'
+import { ContextMenu } from './ContextMenu'
 import { createExtractor, type Extractor } from './grep-extract'
 import GrepWorker from './grep-worker?worker&inline'
 import { MessagePane } from './MessagePane'
@@ -47,6 +49,7 @@ export function IntruderView(props: {
   restored: RestoredIntruder | null
   // 読み込めなかったときは、残っている内容を上書きしない。
   saving: boolean
+  onSendToComparer: (message: CompareMessage) => string
 }) {
   const [initial] = useState(() => props.restored?.saved.form ?? DEFAULT_INTRUDER_FORM)
   const [attack, setAttack] = useState<AttackType>(initial.attack)
@@ -74,6 +77,8 @@ export function IntruderView(props: {
   const [side, setSide] = useState<'request' | 'response'>('response')
   const [running, setRunning] = useState(false)
   const [notice, setNotice] = useState<string | null>(props.restored?.interrupted ? '前回の攻撃は途中で終わっています。結果の無い行は空欄です。Start attack を押すと、最初から送り直します。' : null)
+  const [menu, setMenu] = useState<{ x: number; y: number; index: number } | null>(null)
+  const closeMenu = useCallback(() => setMenu(null), [])
   const [scrollTop, setScrollTop] = useState(0)
   const [viewHeight, setViewHeight] = useState(240)
   const requestRef = useRef<HTMLTextAreaElement>(null)
@@ -167,6 +172,12 @@ export function IntruderView(props: {
     // 消えた列で並べたままにしない。
     if ((sort?.key === 'matches' && !config.match) || (sort?.key === 'extracted' && !config.extract)) setSort(null)
     if (!config.match && !config.extract) setShow('all')
+  }
+
+  function compareRow(index: number) {
+    setMenu(null)
+    const row = rows[index]
+    if (row) setNotice(props.onSendToComparer({ label: `Intruder #${index + 1} ${row.payload} ${row.status ?? ''}`, requestText: row.requestText, responseText: row.responseText }))
   }
 
   function markSelection() {
@@ -632,7 +643,11 @@ export function IntruderView(props: {
                       <td colSpan={columns.length} style={{ height: start * ROW_HEIGHT }} />
                     </tr>
                     {visible.slice(start, end).map((row) => (
-                      <tr key={row.index} className={selected === row.index ? 'selected' : ''} onClick={() => setSelected(row.index)}>
+                      <tr key={row.index} className={selected === row.index ? 'selected' : ''} onClick={() => setSelected(row.index)} onContextMenu={(event) => {
+                        event.preventDefault()
+                        setSelected(row.index)
+                        setMenu({ x: event.clientX, y: event.clientY, index: row.index })
+                      }}>
                         <td>{row.index + 1}</td>
                         <td>{row.position ?? ''}</td>
                         <td className="url" title={row.payload}>
@@ -657,6 +672,13 @@ export function IntruderView(props: {
               </tbody>
             </table>
           </div>
+          {menu ? (
+            <ContextMenu x={menu.x} y={menu.y} onClose={closeMenu}>
+              <button type="button" role="menuitem" disabled={!rows[menu.index]?.responseText} onClick={() => compareRow(menu.index)}>
+                Send to Comparer
+              </button>
+            </ContextMenu>
+          ) : null}
           {chosen ? (
             <div className="panel-head">
               <div className="segmented">

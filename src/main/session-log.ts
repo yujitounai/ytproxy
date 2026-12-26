@@ -2,7 +2,7 @@ import { chmodSync, rmSync, writeFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { createIntruderStore, type IntruderStore } from './intruder-store.js'
 import { createRepeaterStore, type RepeaterStore } from './repeater-store.js'
-import { contentTypeOf, historyLabel, historyNote, historySummary, type ExchangeDetail, type HistoryHit, type HistoryLabel, type HistorySummary, type WebSocketFrame, type WebSocketKind, type WebSocketLog } from '../shared/types.js'
+import { contentTypeOf, historyLabel, historyNote, historySource, historySummary, type ExchangeDetail, type HistoryHit, type HistoryLabel, type HistorySummary, type WebSocketFrame, type WebSocketKind, type WebSocketLog } from '../shared/types.js'
 
 const columns = 'id, source, method, url, status, length, duration_ms, protocol, error, request_text, response_text, read_only, content_type, label, note'
 const SEARCH_LIMIT = 500
@@ -277,7 +277,7 @@ function asRow(value: unknown): Record<string, unknown> {
 function toSummary(row: Record<string, unknown>): HistorySummary {
   return {
     id: numberOrNull(row.id) ?? 0,
-    source: row.source === 'repeater' || row.source === 'intruder' || row.source === 'race' ? row.source : 'proxy',
+    source: historySource(row.source),
     method: stringOf(row.method),
     url: stringOf(row.url),
     status: numberOrNull(row.status),

@@ -4,7 +4,7 @@ import tls from 'node:tls'
 import { applyMatchReplace, type MatchReplaceRule } from '../shared/match-replace.js'
 import { requestUrl } from '../shared/request-url.js'
 import type { ScopeSettings } from '../shared/scope.js'
-import type { ExchangeDetail, InterceptItem, InterceptSettings, ProxyEvent, RepeatResult } from '../shared/types.js'
+import { repeatSource, type ExchangeDetail, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type RepeatSource } from '../shared/types.js'
 import { hostSecureContext, type CertificateAuthority, createCertificateAuthority } from './certs.js'
 import { createHistoryGeneration } from './history-generation.js'
 import { serveHttp2 } from './h2.js'
@@ -48,7 +48,7 @@ export type ProxyController = {
   setTools(tools: { scope: ScopeSettings; rules: MatchReplaceRule[] }): void
   decide(id: number, direction: 'request' | 'response', action: 'forward' | 'drop', text?: string): void
   release(overrides?: Array<{ id: number; direction: 'request' | 'response'; text?: string }>): string[]
-  repeat(input: { url: string; requestText: string; source?: 'repeater' | 'intruder' }): Promise<RepeatResult>
+  repeat(input: { url: string; requestText: string; source?: RepeatSource }): Promise<RepeatResult>
   sendGroup(input: { mode: SendGroupMode; items: SendGroupItem[] }): Promise<SendGroupResponse>
   on(listener: (event: ProxyEvent) => void): () => void
   close(): Promise<void>
@@ -300,7 +300,7 @@ export async function startProxy(options: {
       return pending.map(([key]) => key)
     },
     repeat(input) {
-      if (input.source === 'intruder' && !regex.inScope(input.url, scope)) {
+      if (repeatSource(input.source) !== 'repeater' && !regex.inScope(input.url, scope)) {
         return Promise.resolve({
           ok: false,
           protocol: '',
@@ -353,7 +353,7 @@ export async function deliverRequest(input: {
 }
 
 async function repeatRequest(
-  input: { url: string; requestText: string; source?: 'repeater' | 'intruder' },
+  input: { url: string; requestText: string; source?: RepeatSource },
   context: { rejectUnauthorized: boolean; nextId: () => number; emit: (event: ProxyEvent) => void },
 ): Promise<RepeatResult> {
   const started = Date.now()
@@ -367,7 +367,7 @@ async function repeatRequest(
   if (target.protocol !== 'http:' && target.protocol !== 'https:') {
     return { ok: false, protocol: '', status: null, responseText: '', error: 'http と https だけ送れます', durationMs: 0 }
   }
-  const source = input.source === 'intruder' ? 'intruder' : 'repeater'
+  const source = repeatSource(input.source)
   if (typeof input.requestText !== 'string') {
     return { ok: false, protocol: '', status: null, responseText: '', error: 'リクエストが不正です', durationMs: 0 }
   }

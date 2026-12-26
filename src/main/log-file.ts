@@ -3,7 +3,7 @@ import { rm } from 'node:fs/promises'
 import { extname } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { requestUrl } from '../shared/request-url.js'
-import { historyLabel, historyNote, type ExchangeDetail } from '../shared/types.js'
+import { historyLabel, historyNote, historySource, type ExchangeDetail } from '../shared/types.js'
 
 export const LOG_FILE_LIMIT = 64 * 1024 * 1024
 
@@ -265,7 +265,7 @@ function logItem(value: unknown): ExchangeDetail {
   if (typeof id !== 'number' || !Number.isInteger(id) || id < 1) throw new Error('ログの形式が正しくありません')
   if (typeof row.method !== 'string' || typeof row.url !== 'string' || typeof row.protocol !== 'string') throw new Error('ログの形式が正しくありません')
   if (typeof row.requestText !== 'string' || typeof row.responseText !== 'string') throw new Error('ログの形式が正しくありません')
-  const source = row.source === 'repeater' || row.source === 'intruder' || row.source === 'race' ? row.source : 'proxy'
+  const source = historySource(row.source)
   let url = row.url
   try {
     url = requestUrl(new URL(row.url), row.requestText)

@@ -1,5 +1,12 @@
 export type HeaderField = { name: string; value: string }
 
+// 編集欄に出せない本文の代わりに入る説明。http.ts の decodeForDisplay が作る。
+const BODY_NOTE = /^\[(?:binary body, \d+ bytes|body truncated — [^\n]*|unsupported content-encoding: [^\n]*|\S+ body expands beyond [^\n]*|failed to decode \S+ body|body is \d+ bytes and was not loaded into the editor)\]$/
+
+export function hiddenBody(bodyText: string): boolean {
+  return BODY_NOTE.test(bodyText)
+}
+
 // 編集欄の文字列を、開始行、ヘッダ、本文に分ける。
 export function splitEditorMessage(text: string): { startLine: string; headers: HeaderField[]; bodyText: string } {
   const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')

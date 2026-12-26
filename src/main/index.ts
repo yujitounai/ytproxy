@@ -18,7 +18,7 @@ import { DEFAULT_SETTINGS, isLoopbackAddress, normalizeSettings, proxyRule, type
 import type { SendGroupResponse } from '../shared/group-send.js'
 import { prepareGroup, type SendGroupMode } from '../shared/group-send.js'
 import { belongsToHistory } from '../proxy/history-generation.js'
-import { historyLabel, historyNote, historySummary, type AppState, type BrowserCommand, type HistoryLabel, type HistorySummary, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type UiEvent, type WebSocketLog } from '../shared/types.js'
+import { historyLabel, historyNote, historySummary, repeatSource, type AppState, type BrowserCommand, type HistoryLabel, type HistorySummary, type InterceptItem, type InterceptSettings, type ProxyEvent, type RepeatResult, type RepeatSource, type UiEvent, type WebSocketLog } from '../shared/types.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
@@ -761,12 +761,13 @@ ipcMain.handle(
     child?.postMessage({ type: 'decide', id: input.id, direction: input.direction, action: input.action, text: input.text })
   },
 )
-ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; source?: 'repeater' | 'intruder' }) => {
+ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; source?: RepeatSource }) => {
   const failure = (message: string): RepeatResult => ({ ok: false, protocol: '', status: null, responseText: '', error: message, durationMs: 0 })
   if (!input || typeof input.url !== 'string' || typeof input.requestText !== 'string') {
     return failure('リクエストの形式が正しくありません')
   }
-  if (input.source === 'intruder' && !scopeGuard.inScope(input.url, saved.scope)) return failure('Scope の外なので送りません')
+  const source = repeatSource(input.source)
+  if (source !== 'repeater' && !scopeGuard.inScope(input.url, saved.scope)) return failure('Scope の外なので送りません')
   if (!child || port === null || rebindWaiter) return failure('プロキシが待受中ではありません')
   const token = repeatToken++
   return new Promise<RepeatResult>((resolve) => {
@@ -776,7 +777,7 @@ ipcMain.handle('repeat', (_event, input: { url: string; requestText: string; sou
       token,
       url: input.url,
       requestText: input.requestText,
-      source: input.source === 'intruder' ? 'intruder' : 'repeater',
+      source,
     })
   })
 })

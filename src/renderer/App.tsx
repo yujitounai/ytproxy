@@ -3,19 +3,21 @@ import { mergeSummaries } from '../features/sitemap/group'
 import { activeTab, createRepeaterState, currentMessage, DEFAULT_REPEATER_REQUEST, repeaterReducer } from '@shared/repeater-tabs'
 import { EMPTY_SCOPE } from '@shared/scope'
 import type { AppState, ExchangeDetail, HistorySummary, InterceptItem, InterceptSettings } from '@shared/types'
+import { AccessView, type AccessIncoming } from './AccessView'
 import { BrowserAuth } from './BrowserAuth'
 import { BrowserChrome } from './BrowserChrome'
+import { addToComparer, ComparerView, EMPTY_COMPARER, type CompareMessage, type ComparerState } from './ComparerView'
 import { DecoderContext, DecoderView } from './DecoderView'
 import { type FeaturePaneId, workbenchFeatures } from './features'
 import { IntruderView } from './IntruderView'
 import { ProxyView } from './ProxyView'
-import { RaceView } from './RaceView'
+import { RaceView, type RaceIncoming } from './RaceView'
 import { RepeaterView } from './RepeaterView'
 import { SettingsView } from './SettingsView'
 import { loadIntruder, type RestoredIntruder } from './useIntruderStore'
 import { useRepeaterStore } from './useRepeaterStore'
 
-type PaneId = 'proxy' | 'repeater' | 'intruder' | 'race' | 'decoder' | 'settings' | FeaturePaneId
+type PaneId = 'proxy' | 'repeater' | 'intruder' | 'race' | 'access' | 'comparer' | 'decoder' | 'settings' | FeaturePaneId
 
 export function App() {
   const view = new URLSearchParams(window.location.search).get('view')
@@ -57,8 +59,14 @@ function Workbench() {
   // 引き継いだ結果を読み終わるまでは、Intruder の画面を作らない。
   const [intruderWork, setIntruderWork] = useState<{ restored: RestoredIntruder | null; saving: boolean } | null>(null)
   const intruderSent = useRef(false)
-  const [raceSend, setRaceSend] = useState<{ nonce: number; url: string; requestText: string } | null>(null)
-  const raceNonce = useRef(0)
+  // 描き直す前に続けて届いても消えないように、受け取られるまで並べておく。
+  const [raceQueue, setRaceQueue] = useState<RaceIncoming[]>([])
+  const [accessQueue, setAccessQueue] = useState<AccessIncoming[]>([])
+  const sendNonce = useRef(0)
+  const takeRace = useCallback((nonce: number) => setRaceQueue((current) => current.filter((item) => item.nonce !== nonce)), [])
+  const takeAccess = useCallback((nonce: number) => setAccessQueue((current) => current.filter((item) => item.nonce !== nonce)), [])
+  const [comparer, setComparer] = useState(EMPTY_COMPARER)
+  const comparerRef = useRef(comparer)
   const [decoderInput, setDecoderInput] = useState<{ nonce: number; text: string } | null>(null)
   const sendToDecoder = useCallback((text: string) => {
     setDecoderInput((current) => ({ nonce: (current?.nonce ?? 0) + 1, text }))
@@ -204,9 +212,29 @@ function Workbench() {
   }
 
   function sendToRace(detail: { url: string; requestText: string }) {
-    raceNonce.current += 1
-    setRaceSend({ nonce: raceNonce.current, url: detail.url, requestText: detail.requestText })
+    const nonce = ++sendNonce.current
+    setRaceQueue((current) => [...current, { nonce, url: detail.url, requestText: detail.requestText }])
     setPane('race')
+  }
+
+  function sendToAccess(detail: ExchangeDetail, use: AccessIncoming['use']) {
+    const nonce = ++sendNonce.current
+    setAccessQueue((current) => [...current, { nonce, use, detail }])
+    setPane('access')
+  }
+
+  // 描き直す前に続けて変えても、直前の変更の上に重ねる。
+  function changeComparer(change: (current: ComparerState) => ComparerState): ComparerState {
+    comparerRef.current = change(comparerRef.current)
+    setComparer(comparerRef.current)
+    return comparerRef.current
+  }
+
+  // 2 件そろうまでは、今の画面で続けて選べるように移らない。返した文は、その画面に出す。
+  function sendToComparer(message: CompareMessage): string {
+    const next = changeComparer((current) => addToComparer(current, message))
+    if (next.right !== null) setPane('comparer')
+    return next.right === null ? 'Comparer に入れました。比べる相手も Send to Comparer で送ってください' : 'Comparer に入れました'
   }
 
   const content = (
@@ -254,6 +282,12 @@ function Workbench() {
         <button type="button" className={pane === 'race' ? 'active' : ''} onClick={() => setPane('race')}>
           Race
         </button>
+        <button type="button" className={pane === 'access' ? 'active' : ''} onClick={() => setPane('access')}>
+          Access
+        </button>
+        <button type="button" className={pane === 'comparer' ? 'active' : ''} onClick={() => setPane('comparer')}>
+          Comparer
+        </button>
         <button type="button" className={pane === 'decoder' ? 'active' : ''} onClick={() => setPane('decoder')}>
           Decoder
         </button>
@@ -294,6 +328,8 @@ function Workbench() {
           onSendToRepeater={sendToRepeater}
           onSendToIntruder={sendToIntruder}
           onSendToRace={sendToRace}
+          onSendToAccess={sendToAccess}
+          onSendToComparer={sendToComparer}
           onClearHistory={clearHistory}
           loadDetail={loadDetail}
           scope={state.scope ?? EMPTY_SCOPE}
@@ -316,6 +352,7 @@ function Workbench() {
           onEdit={(patch) => dispatchRepeater({ type: 'edit', tabId: repeaterTab.id, ...patch })}
           onSend={() => void send()}
           onSendToIntruder={() => sendToIntruder(currentMessage(repeaterTab))}
+          onSendToComparer={sendToComparer}
           insecure={!state.verifyUpstream}
         />
       ) : null}
@@ -348,8 +385,12 @@ function Workbench() {
         </div>
       ))}
       <div className={pane === 'race' ? 'pane-slot' : 'pane-slot hidden'}>
-        <RaceView incoming={raceSend} />
+        <RaceView incoming={raceQueue[0] ?? null} onTaken={takeRace} />
       </div>
+      <div className={pane === 'access' ? 'pane-slot' : 'pane-slot hidden'}>
+        <AccessView incoming={accessQueue[0] ?? null} onTaken={takeAccess} />
+      </div>
+      {pane === 'comparer' ? <ComparerView state={comparer} onChange={changeComparer} /> : null}
       <div className={pane === 'decoder' ? 'pane-slot' : 'pane-slot hidden'}>
         <DecoderView incoming={decoderInput} />
       </div>
@@ -363,6 +404,7 @@ function Workbench() {
             onChangeRequest={setIntruderRequest}
             restored={intruderWork.restored}
             saving={intruderWork.saving}
+            onSendToComparer={sendToComparer}
           />
         ) : (
           <p className="empty-pane">前回の結果を読み込んでいます。</p>

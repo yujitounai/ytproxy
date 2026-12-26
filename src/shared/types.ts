@@ -18,6 +18,21 @@ export const HISTORY_LABEL_NAMES: Record<HistoryLabel, string> = {
 
 export const NOTE_LIMIT = 2000
 
+const HISTORY_SOURCES = ['proxy', 'repeater', 'intruder', 'race', 'access'] as const
+
+export type HistorySource = (typeof HISTORY_SOURCES)[number]
+
+// repeat で送れるもの。intruder と access は Scope の外へ送らない。
+export type RepeatSource = 'repeater' | 'intruder' | 'access'
+
+export function historySource(value: unknown): HistorySource {
+  return HISTORY_SOURCES.find((source) => source === value) ?? 'proxy'
+}
+
+export function repeatSource(value: unknown): RepeatSource {
+  return value === 'intruder' || value === 'access' ? value : 'repeater'
+}
+
 export function historyLabel(value: unknown): HistoryLabel | '' {
   return typeof value === 'string' && (HISTORY_LABELS as readonly string[]).includes(value) ? (value as HistoryLabel) : ''
 }
@@ -29,7 +44,7 @@ export function historyNote(value: unknown): string {
 
 export type ExchangeDetail = {
   id: number
-  source: 'proxy' | 'repeater' | 'intruder' | 'race'
+  source: HistorySource
   method: string
   url: string
   status: number | null
@@ -46,7 +61,7 @@ export type ExchangeDetail = {
 
 export type HistorySummary = {
   id: number
-  source: 'proxy' | 'repeater' | 'intruder' | 'race'
+  source: HistorySource
   method: string
   url: string
   status: number | null

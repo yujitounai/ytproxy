@@ -398,6 +398,7 @@ describe('proxy', () => {
     })
     expect(blocked.ok).toBe(false)
     expect(blocked.error).toContain('Scope')
+    expect((await proxy.repeat({ url: `http://127.0.0.1:${address.port}/`, requestText: 'GET / HTTP/1.1\nHost: a\n\n', source: 'access' })).error).toContain('Scope')
     const repeated = await proxy.repeat({
       url: `http://127.0.0.1:${address.port}/`,
       requestText: `GET / HTTP/1.1\nHost: 127.0.0.1:${address.port}\n\n`,

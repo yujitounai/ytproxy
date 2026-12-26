@@ -41,9 +41,11 @@ The detailed screen guide is [docs/gui.md](docs/gui.md). That manual is in Japan
 
 - Proxy. Lists traffic newest first. Filtering, body search, Intercept, and the context menu are here.
 - Target. Groups the same history by domain. `http` and `https`, and non-default ports, are separate domains. Select a row to see that exchange's request and response.
-- Repeater. Send a request from history, or one you write yourself. It sends the version written on the request line. Each request sent from history opens in its own tab, and each tab keeps its last 50 sends with their responses so you can step back and forth. Tabs are not kept after you quit.
+- Repeater. Send a request from history, or one you write yourself. It sends the version written on the request line. Each request sent from history opens in its own tab, and each tab keeps its last 50 sends with their responses so you can step back and forth. Tabs are kept after you quit only if you turn on carrying work over in Settings.
 - Intruder. Sends payloads you supply into positions marked with `§`.
 - Race. Add requests from history one at a time, order them, and send them together. You can send on separate connections at once, send in order on one connection, or align the last byte. One run is limited to 20 requests.
+- Access. Resend requests from history as other users and without authentication, and compare each response with the original one.
+- Comparer. Put two requests or responses side by side and mark what differs.
 - Passive scan. Looks through traffic already in history for API keys, tokens, and problems with security headers and cookies. It is off by default.
 - Open Browser. A dedicated Chromium that goes through the proxy. If a site asks for Basic authentication, you can enter the username and password there.
 
@@ -51,10 +53,12 @@ The detailed screen guide is [docs/gui.md](docs/gui.md). That manual is in Japan
 
 - Relays HTTP/1.1 and HTTP/2. The client side uses only the protocol the upstream selected with ALPN. It does not translate between HTTP/1 and HTTP/2.
 - HTTP history. Traffic is kept newest first in a temporary SQLite file, with no count limit. It is deleted on exit unless you turn on carrying work over in Settings, which keeps history, WebSocket messages, Repeater tabs, and Intruder settings and results, unencrypted, for the next launch. You can filter by method, status, extension, MIME type, and body text. Updates to the same exchange stay one row.
-- History context menu. Send to Repeater, Send to Intruder, Send to Race, Copy URL, copy the request and response, Copy as curl, Open log, Save log, and Clear history. Save log writes JSON. The extensions `.sqlite`, `.sqlite3`, and `.db` write SQLite. Open log replaces the current history with that file. `.jsonl` can be selected too. If history is not empty, it asks before replacing it. If passive scan is on, opened traffic is scanned as well. A saved WebSocket log contains only the handshake HTTP. In Settings, you can show the history request and response stacked together. Drag the divider to change the heights. Each row can have a color label and a note. They are kept in Save log, and Open log and the CLI `list` and `show` commands can read them.
-- Scope. Host and path regular expressions choose the targets used for history display, Intercept, Intruder destinations, and CLI `send`. Repeater in the GUI does not consult Scope. An expression that runs longer than 0.3 seconds is stopped and treated as no match until you change the Scope or Match & Replace settings.
+- History context menu. Send to Repeater, Send to Intruder, Send to Race, Send to Access, Use as Access user, Send to Comparer, Copy URL, copy the request and response, Copy as curl, Open log, Save log, and Clear history. Save log writes JSON. The extensions `.sqlite`, `.sqlite3`, and `.db` write SQLite. Open log replaces the current history with that file. `.jsonl` can be selected too. If history is not empty, it asks before replacing it. If passive scan is on, opened traffic is scanned as well. A saved WebSocket log contains only the handshake HTTP. In Settings, you can show the history request and response stacked together. Drag the divider to change the heights. Each row can have a color label and a note. They are kept in Save log, and Open log and the CLI `list` and `show` commands can read them.
+- Scope. Host and path regular expressions choose the targets used for history display, Intercept, Intruder and Access destinations, and CLI `send`. Repeater in the GUI does not consult Scope. An expression that runs longer than 0.3 seconds is stopped and treated as no match until you change the Scope or Match & Replace settings.
 - Match & Replace. Regular-expression replacement of request and response headers or bodies, applied before Intercept. It runs even when Intercept is off. A rule that runs longer than 0.3 seconds is stopped in the same way, and the text is passed on without that replacement.
 - Decoder. Stack URL, Base64, HTML, hex, and `\u` conversions, and read JWTs (signatures are not verified). Selected text from any message can be sent here, or converted in place from the right-click menu while editing.
+- Comparer. Marks the lines and words that differ between two messages from history, Repeater, or Intruder results. JSON bodies can be indented first; numbers and key order are left as they are.
+- Access. Removes the original user's authentication headers, puts in another user's, and resends. Each response is shown as the same, nearly the same, or different. A match is a hint to look at, not a verdict. Methods other than GET, HEAD, and OPTIONS are sent only when you ask for them. Users and results are not kept after you quit.
 - Copy as curl. From history or Repeater, copy a bash/zsh command that sends the same request as Repeater. Cookies and tokens are included as they are.
 - Intercept. Stops requests and responses separately. You can Forward or Drop. Forward all releases everything that is held. It is off by default.
 - Intruder attack types are Sniper, Battering ram, Pitchfork, and Cluster bomb. Payloads are lists, numbers, or dates. You can apply a prefix, suffix, URL encoding, and Base64 in order. A list can be loaded from a text file, one item per line. Sending is one at a time or in parallel. One attack is limited to 5000 requests. Results can be sorted by any column, counted by a string (Grep match), and filled with a value pulled out by a regular expression (Grep extract). You can show only the rows that match, or only those that do not.
@@ -68,7 +72,7 @@ The dedicated browser disables QUIC. HTTP/3 sites fall back to HTTP/2 over TCP. 
 
 ## Not included
 
-Automatic path discovery, Collaborator, plugins, a crawler, reports, and Comparer are not included. There are no built-in attack payload presets.
+Automatic path discovery, Collaborator, plugins, a crawler, and reports are not included. There are no built-in attack payload presets.
 
 ## Run
 
@@ -124,7 +128,7 @@ HTTP/2 is handled only as far as Node.js's HTTP/2 implementation allows. The scr
 | `src/main` | Windows, CA storage, the dedicated browser, and history |
 | `src/features` | Passive scan and the per-domain list. Does not touch relay sockets |
 | `src/preload` | The limited API exposed to the renderer |
-| `src/renderer` | Proxy, Target, Repeater, Intruder, Race, Passive scan, Settings, and the browser chrome |
+| `src/renderer` | Proxy, Target, Repeater, Intruder, Race, Access, Comparer, Decoder, Passive scan, Settings, and the browser chrome |
 | `tests` | Parser and proxy tests |
 
 The renderer is sandboxed and does not use Node.js directly. The only response the proxy port serves itself is the certificate page at `http://ytproxy/`. It does not expose an API for settings or history.

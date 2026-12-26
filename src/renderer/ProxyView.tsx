@@ -4,6 +4,7 @@ import type { SlowRule } from '@shared/regex-runner'
 import type { ScopeSettings } from '@shared/scope'
 import { HISTORY_LABEL_NAMES, HISTORY_LABELS, NOTE_LIMIT, type ExchangeDetail, type HistoryHit, type HistoryLabel, type HistorySummary, type InterceptItem, type WebSocketLog } from '@shared/types'
 import { copyCurl, copyText } from './clipboard'
+import type { CompareMessage } from './ComparerView'
 import { ContextMenu } from './ContextMenu'
 import { MessagePane } from './MessagePane'
 import { useScopeCheck } from './useScopeCheck'
@@ -25,6 +26,8 @@ export function ProxyView(props: {
   onSendToRepeater: (detail: ExchangeDetail) => void
   onSendToIntruder: (detail: ExchangeDetail) => void
   onSendToRace: (detail: ExchangeDetail) => void
+  onSendToAccess: (detail: ExchangeDetail, use: 'request' | 'user') => void
+  onSendToComparer: (message: CompareMessage) => string
   onClearHistory: () => Promise<void>
   scope: ScopeSettings
   slowRules: SlowRule[]
@@ -182,7 +185,7 @@ export function ProxyView(props: {
     if (node) node.scrollTop = node.scrollHeight
   }, [socketMessages])
 
-  async function sendRow(id: number, target: 'repeater' | 'intruder' | 'race') {
+  async function sendRow(id: number, target: 'repeater' | 'intruder' | 'race' | 'access' | 'access-user') {
     const detail = await props.loadDetail(id)
     if (!detail?.requestText.trim()) {
       setSaveNote('送信できるリクエストがありません')
@@ -190,7 +193,18 @@ export function ProxyView(props: {
     }
     if (target === 'repeater') props.onSendToRepeater(detail)
     else if (target === 'intruder') props.onSendToIntruder(detail)
-    else props.onSendToRace(detail)
+    else if (target === 'race') props.onSendToRace(detail)
+    else props.onSendToAccess(detail, target === 'access' ? 'request' : 'user')
+  }
+
+  async function compareRow(id: number) {
+    const detail = await props.loadDetail(id).catch(() => null)
+    if (!detail) {
+      setSaveNote('この通信を読み込めませんでした')
+      return
+    }
+    const { method, url, status, requestText, responseText } = detail
+    setSaveNote(props.onSendToComparer({ label: `#${id} ${method} ${url} ${status ?? ''}`, requestText, responseText }))
   }
 
   async function copyRowCurl(id: number) {
@@ -370,6 +384,7 @@ export function ProxyView(props: {
                         {item.source === 'repeater' ? <span className="tag">Repeater</span> : null}
                         {item.source === 'intruder' ? <span className="tag">Intruder</span> : null}
                         {item.source === 'race' ? <span className="tag">Race</span> : null}
+                        {item.source === 'access' ? <span className="tag">Access</span> : null}
                         {item.url}
                       </td>
                       <td>{item.error ? 'ERR' : (item.status ?? '…')}</td>
@@ -407,6 +422,18 @@ export function ProxyView(props: {
               const id = menu.item.id
               setMenu(null)
               void sendRow(id, 'race')
+            }}
+            onSendToAccess={(target) => {
+              if (!menu.item) return
+              const id = menu.item.id
+              setMenu(null)
+              void sendRow(id, target)
+            }}
+            onSendToComparer={() => {
+              if (!menu.item) return
+              const id = menu.item.id
+              setMenu(null)
+              void compareRow(id)
             }}
             onCopyUrl={() => {
               const url = menu.item?.url ?? ''
@@ -667,6 +694,8 @@ function HistoryMenu(props: {
   onSendToRepeater: () => void
   onSendToIntruder: () => void
   onSendToRace: () => void
+  onSendToAccess: (target: 'access' | 'access-user') => void
+  onSendToComparer: () => void
   onCopyUrl: () => void
   onCopyPart: (part: 'request' | 'response' | 'both') => void
   onCopyCurl: () => void
@@ -686,6 +715,15 @@ function HistoryMenu(props: {
       </button>
       <button type="button" role="menuitem" disabled={!props.menu.item} onClick={props.onSendToRace}>
         Send to Race
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item} onClick={() => props.onSendToAccess('access')}>
+        Send to Access
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item} title="このリクエストの Cookie などを、Access の別ユーザーとして使います" onClick={() => props.onSendToAccess('access-user')}>
+        Use as Access user
+      </button>
+      <button type="button" role="menuitem" disabled={!props.menu.item} onClick={props.onSendToComparer}>
+        Send to Comparer
       </button>
       <button type="button" role="menuitem" disabled={!props.menu.item?.url} onClick={props.onCopyUrl}>
         Copy URL
